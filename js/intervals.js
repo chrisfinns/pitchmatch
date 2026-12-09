@@ -1,4 +1,9 @@
-// Solfège ↔ interval drills. Pure — no DOM, no audio.
+// Solfège drills, one interval at a time. Pure — no DOM, no audio.
+//
+// You pick an interval; every rep is one of its solfège pairs (minor 3rd:
+// re–fa, mi–sol, la–do, ti–re). You're shown the first syllable, recall the
+// second, then sing it, until every pair of the interval is memorized
+// (MEMORIZED recalls in a row each).
 //
 // Every pair is two syllables of the major scale (movable do). The interval it
 // makes follows one rule: count the syllables for the number (do–mi = a 3rd),
@@ -9,27 +14,27 @@ import { pc } from './music.js';
 
 export const SOLFEGE = ['do', 're', 'mi', 'fa', 'sol', 'la', 'ti'];
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
-const ORDINAL = ['unison', '2nd', '3rd', '4th', '5th', '6th', '7th', 'octave'];
+export const MEMORIZED = 3; // recalls in a row that memorize a pair
 
-/** Every interval, smallest first. `spoken` is for text-to-speech; `lyric` is sung on the two notes. */
+/** Every interval, smallest first. */
 export const INTERVALS = [
-  { id: 'm2', semis: 1, name: 'Minor 2nd', spoken: 'minor second', lyric: ['mi-nor', 'sec-ond'] },
-  { id: 'M2', semis: 2, name: 'Major 2nd', spoken: 'major second', lyric: ['ma-jor', 'sec-ond'] },
-  { id: 'm3', semis: 3, name: 'Minor 3rd', spoken: 'minor third', lyric: ['mi-nor', 'third'] },
-  { id: 'M3', semis: 4, name: 'Major 3rd', spoken: 'major third', lyric: ['ma-jor', 'third'] },
-  { id: 'P4', semis: 5, name: 'Perfect 4th', spoken: 'perfect fourth', lyric: ['per-fect', 'fourth'] },
-  { id: 'TT', semis: 6, name: 'Tritone', spoken: 'tritone', lyric: ['tri', 'tone'] },
-  { id: 'P5', semis: 7, name: 'Perfect 5th', spoken: 'perfect fifth', lyric: ['per-fect', 'fifth'] },
-  { id: 'm6', semis: 8, name: 'Minor 6th', spoken: 'minor sixth', lyric: ['mi-nor', 'sixth'] },
-  { id: 'M6', semis: 9, name: 'Major 6th', spoken: 'major sixth', lyric: ['ma-jor', 'sixth'] },
-  { id: 'm7', semis: 10, name: 'Minor 7th', spoken: 'minor seventh', lyric: ['mi-nor', 'sev-enth'] },
-  { id: 'M7', semis: 11, name: 'Major 7th', spoken: 'major seventh', lyric: ['ma-jor', 'sev-enth'] },
-  { id: 'P8', semis: 12, name: 'Octave', spoken: 'octave', lyric: ['oc', 'tave'] },
+  { id: 'm2', semis: 1, name: 'Minor 2nd' },
+  { id: 'M2', semis: 2, name: 'Major 2nd' },
+  { id: 'm3', semis: 3, name: 'Minor 3rd' },
+  { id: 'M3', semis: 4, name: 'Major 3rd' },
+  { id: 'P4', semis: 5, name: 'Perfect 4th' },
+  { id: 'TT', semis: 6, name: 'Tritone' },
+  { id: 'P5', semis: 7, name: 'Perfect 5th' },
+  { id: 'm6', semis: 8, name: 'Minor 6th' },
+  { id: 'M6', semis: 9, name: 'Major 6th' },
+  { id: 'm7', semis: 10, name: 'Minor 7th' },
+  { id: 'M7', semis: 11, name: 'Major 7th' },
+  { id: 'P8', semis: 12, name: 'Octave' },
 ];
 export const IV = Object.fromEntries(INTERVALS.map((i) => [i.id, i]));
 const BY_SEMIS = Object.fromEntries(INTERVALS.map((i) => [i.semis, i]));
 
-/** Quick picks, one interval family each (practise one family per session). */
+/** Quick picks that mix an interval family, once each interval in it is memorized on its own. */
 export const FAMILIES = [
   { id: '2', label: '2nds', ids: ['m2', 'M2'] },
   { id: '3', label: '3rds', ids: ['m3', 'M3'] },
@@ -82,15 +87,13 @@ export function intervalPairs(ids, dir = 'up') {
   return out;
 }
 
-/** The rule, spelled out for one pair: why re→fa is a minor 3rd. */
-export function explain(pair) {
+/** The syllables from one note of the pair to the other, and the half steps on the way: "re · mi · fa — mi–fa is a half step". */
+export function walk(pair) {
   const names = [];
   for (let i = 0; i <= pair.steps; i++) names.push(SOLFEGE[(pair.lo + i) % 7]);
   if (pair.dir === 'down') names.reverse();
-  const iv = IV[pair.iv];
-  const kind = pair.iv === 'TT' ? `a tritone (${pair.steps === 3 ? 'augmented 4th' : 'diminished 5th'})` : pair.iv === 'P8' ? 'an octave' : `a ${iv.name.toLowerCase()}`;
-  const inside = !pair.halves.length ? 'no half step inside' : pair.halves.length === 1 ? `the ${pair.halves[0]} half step inside` : `both half steps inside (${pair.halves.join(', ')})`;
-  return `${names[0]} ${pair.dir === 'up' ? 'up' : 'down'} to ${names[names.length - 1]}: ${pair.steps === 7 ? 'an' : 'a'} ${ORDINAL[pair.steps]} (${names.join(', ')}) with ${inside}, so it's ${kind}, ${pair.semis} semitones.`;
+  const h = pair.halves;
+  return `${names.join(' · ')} — ${!h.length ? 'all whole steps' : h.length === 1 ? `${h[0]} is a half step` : `${h.join(' and ')} are half steps`}`;
 }
 
 /**
@@ -115,16 +118,21 @@ export function placePair(pair, tonic, low, high, rnd = Math.random) {
   return options.length ? options[Math.floor(rnd() * options.length)] : null;
 }
 
+/** A pair is memorized after MEMORIZED recalls in a row. */
+export const memorized = (s) => !!s && (s.streak || 0) >= MEMORIZED;
+
 /**
- * The next pair to drill, weighted toward the ones you get wrong; never the same
- * pair twice in a row. stats: { [pair.key]: { recent: [1 | 0, …] } }
+ * The next pair to drill, never the same twice in a row. Pairs you haven't
+ * memorized come up three times as often, more so the more you've missed them.
+ * stats: { [pair.key]: { streak, recent: [1 | 0, …] } }
  */
 export function pickPair(pairs, stats = {}, prevKey = null, rnd = Math.random) {
   const pool = pairs.length > 1 ? pairs.filter((p) => p.key !== prevKey) : pairs;
   if (!pool.length) return null;
   const weight = (p) => {
-    const r = (stats[p.key] && stats[p.key].recent) || [];
-    return r.length ? 1 + 2 * r.filter((x) => !x).length : 2; // untried pairs come up a bit sooner
+    const s = stats[p.key];
+    if (memorized(s)) return 1;
+    return 3 + 2 * ((s && s.recent) || []).filter((x) => !x).length;
   };
   const w = pool.map(weight);
   let x = rnd() * w.reduce((a, b) => a + b, 0);
@@ -135,18 +143,24 @@ export function pickPair(pairs, stats = {}, prevKey = null, rnd = Math.random) {
 const RECENT = 5;
 
 /**
- * Log one rep. stats: { [pair.key]: { iv, named, nameOk, sung, singOk, recent, wrong } }.
- * named: the interval id you answered, or null if naming was off;
- * sungOk: true / false, or null if the note was skipped.
+ * Log one rep. stats: { [pair.key]: { iv, recalled, recallOk, streak, sung, singOk, recent, wrong } }.
+ * picked: the syllable index you chose for the second note, or null if you
+ * weren't asked; sungOk: true / false, or null if it wasn't sung.
+ * Returns { ok, nowMemorized } (nowMemorized: this rep memorized the pair).
  */
-export function recordRep(stats, pair, named, sungOk) {
-  const s = (stats[pair.key] ||= { iv: pair.iv, named: 0, nameOk: 0, sung: 0, singOk: 0, recent: [], wrong: {} });
+export function recordRep(stats, pair, picked, sungOk) {
+  const s = (stats[pair.key] ||= { iv: pair.iv, recalled: 0, recallOk: 0, streak: 0, sung: 0, singOk: 0, recent: [], wrong: {} });
+  const was = memorized(s);
   let ok = true;
-  if (named !== null) {
-    s.named++;
-    if (named === pair.iv) s.nameOk++;
-    else {
-      s.wrong[named] = (s.wrong[named] || 0) + 1;
+  if (picked !== null) {
+    s.recalled++;
+    if (picked === pair.to) {
+      s.recallOk++;
+      s.streak = (s.streak || 0) + 1;
+    } else {
+      const w = SOLFEGE[picked];
+      s.wrong[w] = (s.wrong[w] || 0) + 1;
+      s.streak = 0;
       ok = false;
     }
   }
@@ -157,24 +171,16 @@ export function recordRep(stats, pair, named, sungOk) {
   }
   s.recent.push(ok ? 1 : 0);
   if (s.recent.length > RECENT) s.recent.shift();
-  return ok;
+  return { ok, nowMemorized: !was && memorized(s) };
 }
 
-/** Rows for the stats table, hardest first. by: 'interval' | 'pair'. */
-export function intervalTable(stats, by = 'interval') {
-  const rows = new Map();
-  for (const [key, s] of Object.entries(stats)) {
-    const id = by === 'pair' ? key : s.iv;
-    let r = rows.get(id);
-    if (!r) rows.set(id, (r = { id, iv: s.iv, named: 0, nameOk: 0, sung: 0, singOk: 0, wrong: {} }));
-    for (const k of ['named', 'nameOk', 'sung', 'singOk']) r[k] += s[k];
-    for (const [w, n] of Object.entries(s.wrong || {})) r.wrong[w] = (r.wrong[w] || 0) + n;
-  }
-  const pct = (ok, n) => (n ? ok / n : null);
-  return [...rows.values()]
-    .map((r) => {
-      const confused = Object.entries(r.wrong).sort((a, b) => b[1] - a[1])[0];
-      return { ...r, namePct: pct(r.nameOk, r.named), singPct: pct(r.singOk, r.sung), confused: confused ? confused[0] : null };
+/** Rows for the log, one per pair, hardest first: { key, iv, recalled, recallOk, sung, singOk, streak, memorized, confused }. */
+export function pairTable(stats) {
+  const pct = (ok, n) => (n ? ok / n : 1);
+  return Object.entries(stats)
+    .map(([key, s]) => {
+      const confused = Object.entries(s.wrong || {}).sort((a, b) => b[1] - a[1])[0];
+      return { key, ...s, memorized: memorized(s), confused: confused ? confused[0] : null };
     })
-    .sort((a, b) => (a.namePct ?? 1) + (a.singPct ?? 1) - ((b.namePct ?? 1) + (b.singPct ?? 1)) || b.named + b.sung - (a.named + a.sung));
+    .sort((a, b) => a.memorized - b.memorized || pct(a.recallOk, a.recalled) + pct(a.singOk, a.sung) - (pct(b.recallOk, b.recalled) + pct(b.singOk, b.sung)) || b.recalled - a.recalled);
 }

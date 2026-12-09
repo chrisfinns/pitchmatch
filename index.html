@@ -26,7 +26,7 @@
       <button id="modePractice" role="tab" aria-selected="true">Practice</button>
       <button id="modeTest" role="tab" aria-selected="false">Test</button>
       <button id="modeFocus" role="tab" aria-selected="false">Focus</button>
-      <button id="modeIntervals" role="tab" aria-selected="false">Intervals</button>
+      <button id="modeIntervals" role="tab" aria-selected="false">Solfège</button>
       <button id="modeZigzag" role="tab" aria-selected="false">Zigzag</button>
       <button id="modeFree" role="tab" aria-selected="false">Analyzer</button>
     </div>
@@ -42,7 +42,7 @@
     <div class="hold"><i id="holdBar"></i></div>
 
     <div id="lamp" class="lamp" data-modes="practice focus intervals zigzag" data-tone="" data-cue=""><b id="lampText"></b><div id="zzView" class="zz-view"></div><small id="lampSub"></small></div>
-    <div id="ivAnswers" class="iv-answers" data-modes="intervals" role="group" aria-label="Name the interval"></div>
+    <div id="ivAnswers" class="iv-answers" data-modes="intervals" role="group" aria-label="Pick the syllable"></div>
 
     <div class="scope-wrap" data-modes="test free">
       <div class="scope-head">
@@ -192,12 +192,13 @@
     <div id="focusBody"></div>
   </section>
 
-  <section class="card" data-modes="intervals" aria-label="Intervals">
+  <section class="card" data-modes="intervals" aria-label="Interval to memorize">
     <div class="card-head">
-      <h2>Intervals to drill</h2>
+      <h2>Interval to memorize</h2>
     </div>
-    <div class="iv-families" id="ivFamilies"></div>
-    <div class="iv-pick" id="ivPick" role="group" aria-label="Intervals"></div>
+    <p class="focus-sum">Pick one. Every rep is one of its solfège pairs, until you have them all memorized. When two neighbours are done, mix them to tell them apart.</p>
+    <div class="iv-pick" id="ivPick" role="group" aria-label="Interval"></div>
+    <div class="iv-families" id="ivFamilies" role="group" aria-label="Mix"></div>
     <div class="grid iv-controls">
       <label>Direction
         <select id="ivDir">
@@ -207,9 +208,8 @@
         </select>
       </label>
       <label>Key <select id="ivKey"></select></label>
-      <label class="check"><input type="checkbox" id="ivName"> <span>Name it before you sing</span></label>
-      <label class="check"><input type="checkbox" id="ivSpeak"> <span>Say the name after</span></label>
-      <label class="check"><input type="checkbox" id="ivEcho"> <span>Then sing the name on the notes</span></label>
+      <label class="check"><input type="checkbox" id="ivQuiz"> <span>Pick the syllable before you sing</span></label>
+      <label class="check"><input type="checkbox" id="ivEcho"> <span>Then sing both syllables on the notes</span></label>
     </div>
     <div id="ivPairs" class="iv-pairs"></div>
     <details class="iv-rule">
@@ -220,16 +220,12 @@
     </details>
   </section>
 
-  <section class="card" data-modes="intervals" aria-label="Interval log">
+  <section class="card" data-modes="intervals" aria-label="Solfège log">
     <div class="card-head">
-      <h2>Hardest → easiest</h2>
-      <select id="ivBy" aria-label="Group by">
-        <option value="interval">By interval</option>
-        <option value="pair">By solfège pair</option>
-      </select>
+      <h2>Pairs · hardest first</h2>
     </div>
     <div id="ivLog"></div>
-    <p class="iv-reset"><button id="btnResetIntervals" class="btn ghost small" type="button">Reset interval log</button></p>
+    <p class="iv-reset"><button id="btnResetIntervals" class="btn ghost small" type="button">Reset what's memorized</button></p>
   </section>
 
   <section class="card" data-modes="zigzag" aria-label="Zigzag">

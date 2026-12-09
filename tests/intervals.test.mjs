@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { INTERVALS, intervalPairs, explain, placePair, pickPair, recordRep, intervalTable } from '../js/intervals.js';
+import { INTERVALS, MEMORIZED, intervalPairs, walk, placePair, pickPair, recordRep, pairTable, memorized } from '../js/intervals.js';
 import { pc } from '../js/music.js';
 
 const ALL = INTERVALS.map((i) => i.id);
@@ -26,18 +26,20 @@ test('intervals: going down reverses the pair and keeps the interval', () => {
   assert.ok(both.every((p) => (p.iv === 'm3' ? p.semis === 3 : p.semis === 4)));
 });
 
-test('intervals: the half steps inside decide the quality', () => {
+test('intervals: the half steps inside decide the quality, and the walk shows them', () => {
   for (const p of intervalPairs(ALL)) {
     // A generic interval of n steps is 2n semitones minus one per half step inside.
     assert.equal(p.semis, 2 * p.steps - p.halves.length, p.key);
   }
   const reFa = intervalPairs(['m3']).find((p) => p.key === 're↑fa');
   assert.deepEqual(reFa.halves, ['mi–fa']);
-  assert.match(explain(reFa), /re up to fa: a 3rd \(re, mi, fa\) with the mi–fa half step inside, so it's a minor 3rd/);
+  assert.equal(walk(reFa), 're · mi · fa — mi–fa is a half step');
+  const doMi = intervalPairs(['M3']).find((p) => p.key === 'do↑mi');
+  assert.equal(walk(doMi), 'do · re · mi — all whole steps');
   const tiFa = intervalPairs(['TT']).find((p) => p.key === 'ti↑fa');
-  assert.match(explain(tiFa), /both half steps inside.*diminished 5th/);
+  assert.equal(walk(tiFa), 'ti · do · re · mi · fa — ti–do and mi–fa are half steps');
   const down = intervalPairs(['m3'], 'down').find((p) => p.key === 'fa↓re');
-  assert.match(explain(down), /fa down to re: a 3rd \(fa, mi, re\)/);
+  assert.equal(walk(down), 'fa · mi · re — mi–fa is a half step');
 });
 
 test('intervals: pairs are placed in the key and inside the range', () => {
@@ -60,31 +62,37 @@ test('intervals: pairs are placed in the key and inside the range', () => {
   assert.equal(narrow.midi2, 60);
 });
 
-test('intervals: picking avoids a repeat and favours missed pairs', () => {
-  const pairs = intervalPairs(['m3', 'M3']);
+test('intervals: picking avoids a repeat and favours pairs not yet memorized', () => {
+  const pairs = intervalPairs(['m3']);
   for (let i = 0; i < 50; i++) assert.notEqual(pickPair(pairs, {}, 're↑fa').key, 're↑fa');
   const stats = {};
-  for (const p of pairs) stats[p.key] = { recent: [1, 1, 1, 1, 1] };
-  stats['la↑do'].recent = [0, 0, 0, 0, 0];
+  for (const p of pairs) stats[p.key] = { streak: MEMORIZED, recent: [1, 1, 1] };
+  stats['la↑do'] = { streak: 0, recent: [0, 0] };
   let hits = 0;
   for (let i = 0; i < 2000; i++) if (pickPair(pairs, stats, null).key === 'la↑do') hits++;
-  assert.ok(hits > 2000 * 0.35, `missed pair picked ${hits} of 2000`);
+  assert.ok(hits > 2000 * 0.6, `unmemorized pair picked ${hits} of 2000`);
 });
 
-test('intervals: reps are logged per pair, with what you mistook them for', () => {
+test('intervals: three right picks in a row memorize a pair; a wrong pick starts over', () => {
   const stats = {};
-  const [reFa] = intervalPairs(['m3']);
-  assert.equal(recordRep(stats, reFa, 'm3', true), true);
-  assert.equal(recordRep(stats, reFa, 'M3', true), false);
-  assert.equal(recordRep(stats, reFa, 'M3', false), false);
-  assert.equal(recordRep(stats, reFa, null, true), true); // naming off
+  const reFa = intervalPairs(['m3']).find((p) => p.key === 're↑fa'); // to = fa = 3
+  assert.deepEqual(recordRep(stats, reFa, 3, true), { ok: true, nowMemorized: false });
+  assert.deepEqual(recordRep(stats, reFa, 4, true), { ok: false, nowMemorized: false }); // picked sol
+  assert.equal(stats['re↑fa'].streak, 0);
+  recordRep(stats, reFa, 3, false); // right pick, sung off: still counts toward memorizing
+  recordRep(stats, reFa, 3, true);
+  assert.equal(memorized(stats['re↑fa']), false);
+  assert.deepEqual(recordRep(stats, reFa, 3, true), { ok: true, nowMemorized: true });
+  assert.equal(memorized(stats['re↑fa']), true);
+  recordRep(stats, reFa, null, true); // not asked: the streak stands
+  assert.equal(memorized(stats['re↑fa']), true);
   const s = stats['re↑fa'];
-  assert.deepEqual([s.named, s.nameOk, s.sung, s.singOk], [3, 1, 4, 3]);
-  assert.deepEqual(s.recent, [1, 0, 0, 1]);
-  const [doMi] = intervalPairs(['M3']);
-  recordRep(stats, doMi, 'M3', true);
-  const rows = intervalTable(stats, 'interval');
-  assert.deepEqual(rows.map((r) => r.id), ['m3', 'M3']); // hardest first
-  assert.equal(rows[0].confused, 'M3');
-  assert.equal(intervalTable(stats, 'pair')[0].id, 're↑fa');
+  assert.deepEqual([s.recalled, s.recallOk, s.sung, s.singOk], [5, 4, 6, 5]);
+  assert.deepEqual(s.wrong, { sol: 1 });
+
+  const miSol = intervalPairs(['m3']).find((p) => p.key === 'mi↑sol');
+  recordRep(stats, miSol, 5, true); // picked la
+  const rows = pairTable(stats);
+  assert.deepEqual(rows.map((r) => r.key), ['mi↑sol', 're↑fa']); // not memorized first
+  assert.equal(rows[0].confused, 'la');
 });
