@@ -4,8 +4,9 @@
 // the live analyzer → log it.
 // Practice: one note at a time — find it (live colour), then land on it cold;
 // the set of notes widens as each one is mastered (see practice.js).
-// Intervals: a solfège pair in a key — name the interval, hear the first note,
-// sing the second, then hear the pair and its name (see intervals.js).
+// Solfège (internally 'intervals'): pick an interval; each rep shows the first
+// syllable of one of its pairs — recall the second, hear the first note, sing
+// the second, then sing both syllables on the notes (see intervals.js).
 // Zigzag: a short pattern that keeps changing direction, played fast; sing it
 // back, and the tempo follows your results (see zigzag.js).
 
@@ -13,7 +14,7 @@ import { AudioEngine, IS_IOS, HAS_EARMASTER, SOUNDS, soundName } from './audio.j
 import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
 import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
-import { INTERVALS, IV, FAMILIES, SOLFEGE, intervalPairs, explain, placePair, pickPair, recordRep, intervalTable } from './intervals.js';
+import { INTERVALS, IV, FAMILIES, SOLFEGE, MEMORIZED, intervalPairs, walk, placePair, pickPair, recordRep, pairTable, memorized } from './intervals.js';
 import { genPattern, segmentNotes, matchPattern, nextTempo, degName } from './zigzag.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
@@ -247,7 +248,7 @@ function prompt() {
   if (round.kind === 'zigzag') return ['Sing it back', `All ${zzLen()} notes, at your own pace — one clear note each, on any syllable. Stop when you're done.`];
   if (round.kind === 'interval') {
     const p = round.pair;
-    return [`Sing ${SOLFEGE[p.to]}`, `A ${IV[p.iv].name.toLowerCase()} ${p.dir} from ${SOLFEGE[p.from]}. One short, clean note — no sliding.`];
+    return [`Sing ${SOLFEGE[p.to]}`, `From ${SOLFEGE[p.from]}. One short, clean note — no sliding.`];
   }
   if (round.kind === 'land' || round.kind === 'focus') return ['Sing it', 'One short, clean note. Be on it from the first instant — no sliding.'];
   return ['Sing it', round.tryNo === 1 ? 'Blind try. Land straight on the pitch and hold it steady.' : 'Watch the analyzer. Hit the centre line from the very first instant.'];
@@ -891,7 +892,7 @@ function renderFocus() {
   $('focusBody').innerHTML = `${sum}<div class="table-wrap"><table><thead><tr><th>Sound · hardest first</th><th>Clean</th><th class="num">Reps</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
 }
 
-// ---------------------------------------------------------------- intervals
+// ---------------------------------------------------------------- solfège (intervals)
 
 /** The intervals being drilled, smallest first; never empty. */
 function ivSelected() {
@@ -899,15 +900,13 @@ function ivSelected() {
   return ids.length ? ids : store.DEFAULTS.ivSet;
 }
 
-/** The answer buttons: the drilled intervals, or every interval when only one is drilled. */
-function ivChoices() {
-  const sel = ivSelected();
-  return sel.length > 1 ? sel : INTERVALS.map((i) => i.id).filter((id) => id !== 'P8' || sel.includes('P8'));
+/** How many of the drilled pairs are memorized: { known, total }. */
+function ivProgress() {
+  const pairs = intervalPairs(ivSelected(), settings.ivDir);
+  return { known: pairs.filter((p) => memorized(ivStats[p.key])).length, total: pairs.length };
 }
 
-const aName = (id) => (id === 'P8' ? 'an octave' : id === 'TT' ? 'a tritone' : `a ${IV[id].name.toLowerCase()}`);
-
-/** The key for the next rep in intervals ('iv') or zigzag ('zz'): fixed, or random and changing every rep or every 5. */
+/** The key for the next rep in solfège ('iv') or zigzag ('zz') mode: fixed, or random and changing every rep or every 5. */
 function nextKey(which) {
   const setting = String(settings[`${which}Key`]);
   const cur = keyNow[which];
@@ -927,7 +926,7 @@ function nextKey(which) {
   return { tonic, fresh: true };
 }
 
-/** One rep: set the key, show the pair, then (after you name it) play the first note. */
+/** One rep: set the key, show the first syllable, then (after you pick the second) play the first note. */
 function intervalRound() {
   const pairs = intervalPairs(ivSelected(), settings.ivDir);
   const k = nextKey('iv');
@@ -939,7 +938,7 @@ function intervalRound() {
     place = placePair(pair, k.tonic, settings.low, settings.high);
   }
   if (!place) place = placePair(pair, k.tonic, 36, 84); // a range too narrow for this pair: sing it anyway
-  round = { kind: 'interval', pair, key: { tonic: k.tonic, scale: 'major' }, ref: place.midi1, midi: place.midi2, freq: midiToFreq(place.midi2), tryNo: 1, named: null, keyEnd: 0 };
+  round = { kind: 'interval', pair, key: { tonic: k.tonic, scale: 'major' }, ref: place.midi1, midi: place.midi2, freq: midiToFreq(place.midi2), tryNo: 1, picked: null, keyEnd: 0 };
   lastTake = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -947,13 +946,16 @@ function intervalRound() {
   setState(S.PLAYING);
   const end = playKey(k.fresh);
   const where = k.fresh ? `New key: ${keyLabel(round.key)}.` : `Still in ${keyLabel(round.key)}.`;
-  if (settings.ivName) {
+  const from = SOLFEGE[pair.from];
+  // With one interval picked you know which it is; with several, the prompt says.
+  const which = ivSelected().length > 1 ? ` · ${IV[pair.iv].name.toLowerCase()}` : '';
+  if (settings.ivQuiz) {
     setState(S.ASKING);
-    setCue('ask', pair.label, `${keyLabel(round.key)} · name it`);
-    say(`${pair.label}: what interval?`, `${where} Tap the interval. Then you'll hear ${SOLFEGE[pair.from]} and sing ${SOLFEGE[pair.to]}.`);
+    setCue('ask', `${from} ${pair.dir === 'up' ? '↑' : '↓'} ?`, `${keyLabel(round.key)}${which}`);
+    say(`${from} ${pair.dir === 'up' ? 'up' : 'down'} to…?`, `${where} Tap the syllable. Then you'll hear ${from} and sing it.`);
   } else {
-    setCue('ask', pair.label, `${keyLabel(round.key)} · hear the key`);
-    say(pair.label, `${where} You'll hear ${SOLFEGE[pair.from]}, then sing ${SOLFEGE[pair.to]}.`);
+    setCue('ask', pair.label, `${keyLabel(round.key)}${which}`);
+    say(pair.label, `${where} You'll hear ${from}, then sing ${SOLFEGE[pair.to]}.`);
     after((end - engine.now()) * 1000 + 350, () => playReference(false));
   }
 }
@@ -986,18 +988,19 @@ function playPair(vel = 0.85) {
   return end;
 }
 
-function answerInterval(id) {
+/** You picked syllable `i` (0 = do) for the second note. */
+function answerSyllable(i) {
   if (state !== S.ASKING || !round || round.kind !== 'interval') return;
   const p = round.pair;
-  const right = id === p.iv;
-  round.named = id;
+  const right = i === p.to;
+  round.picked = i;
   setState(S.PLAYING); // the mic stays shut until the first note has played
-  lampSet(right ? 'good' : 'bad', IV[p.iv].name);
-  $('lampSub').textContent = right ? p.label : `${p.label} · not ${IV[id].name.toLowerCase()}`;
+  lampSet(right ? 'good' : 'bad', p.label);
+  $('lampSub').textContent = right ? walk(p) : `not ${SOLFEGE[i]}`;
   if (right) sound('good');
-  say(right ? `Yes: ${aName(p.iv)}` : `No: it's ${aName(p.iv)}`, explain(p), right ? 'good' : 'bad');
+  say(right ? `Yes: ${SOLFEGE[p.to]}` : `No: ${SOLFEGE[p.to]}`, `${walk(p)}.${right ? '' : ` You picked ${SOLFEGE[i]}.`}`, right ? 'good' : 'bad');
   // Let the key finish, and give a wrong answer time to sink in.
-  after(Math.max(right ? 1300 : 4500, (round.keyEnd - engine.now()) * 1000 + 300), () => playReference(false));
+  after(Math.max(right ? 1200 : 3500, (round.keyEnd - engine.now()) * 1000 + 300), () => playReference(false));
 }
 
 function judgeInterval(ev) {
@@ -1006,80 +1009,104 @@ function judgeInterval(ev) {
   const p = round.pair;
   const d = describe(res, round.midi);
   const tone = landTone(res);
-  const ok = recordRep(ivStats, p, round.named, res.ok);
+  const before = ivProgress();
+  const { ok, nowMemorized } = recordRep(ivStats, p, round.picked, res.ok);
   store.saveIntervals(ivStats);
+  const after_ = ivProgress();
+  round.allMemorized = before.known < before.total && after_.known === after_.total;
   ivSession.n++;
   if (ok) ivSession.ok++;
   ivSession.streak = ok ? ivSession.streak + 1 : 0;
 
+  const tail = nowMemorized ? ` ${p.label} memorized: ${MEMORIZED} in a row. ${after_.known} of ${after_.total} pairs.` : '';
   setState(S.DONE);
   lampSet(tone, landWord(res));
   $('lampSub').textContent = `${SOLFEGE[p.to]} · ${noteName(round.midi)}`;
-  verdictSound(res);
-  say(d.title, `${d.detail} ${SOLFEGE[p.to]} was ${noteName(round.midi)}, in ${keyLabel(round.key)}.`, tone === 'warn' ? 'ok' : tone);
+  verdictSound(res, nowMemorized);
+  say(d.title, `${d.detail} ${SOLFEGE[p.to]} was ${noteName(round.midi)}, in ${keyLabel(round.key)}.${tail}`, tone === 'warn' ? 'ok' : tone);
   renderScore();
   const back = autoPlayBack(res.ok);
   after(back ? back + 500 : res.ok ? 1000 : 1800, ivReveal);
 }
 
-/** After you sing: the pair again with its name, then a pass for you to sing the name on the two notes. */
+/** After you sing: the pair again, then a pass for you to sing both syllables on the notes. */
 function ivReveal() {
   const p = round.pair;
-  const iv = IV[p.iv];
+  const from = SOLFEGE[p.from];
+  const to = SOLFEGE[p.to];
   const end = playPair();
-  lampSet('', iv.name);
-  $('lampSub').textContent = p.label;
-  say(`${p.label} is ${aName(p.iv)}`, explain(p));
-  let t = (end - engine.now()) * 1000;
-  if (settings.ivSpeak) {
-    after(t + 100, () => speak(iv.spoken));
-    t += 1500;
-  }
+  lampSet('', p.label);
+  $('lampSub').textContent = walk(p);
+  say(p.label, `${walk(p)}.`);
+  const t = (end - engine.now()) * 1000;
   if (!settings.ivEcho) return after(t + 700, ivNext);
   after(t + 300, () => {
-    // Sing the name on the notes: the first word on the first note, the last on the second.
     const timbre = settings.timbre;
     const n1 = engine.now() + 0.9;
     const n2 = n1 + 1.4;
     engine.playNote(round.ref, { at: n1, dur: 1.3, vel: 0.5, timbre });
     const end2 = engine.playNote(round.midi, { at: n2, dur: 1.5, vel: 0.5, timbre });
     quietUntil(end2);
-    say('Now sing the name', `“${iv.lyric[0]}” on ${SOLFEGE[p.from]}, “${iv.lyric[1]}” on ${SOLFEGE[p.to]}.`, 'go');
-    setCue('wait', iv.lyric.join(' '), 'sing along');
-    after((n1 - engine.now()) * 1000, () => setCue('go', iv.lyric[0], SOLFEGE[p.from]));
-    after((n2 - engine.now()) * 1000, () => setCue('go', iv.lyric[1], SOLFEGE[p.to]));
+    say('Now sing it', `“${from}” on the first note, “${to}” on the second.`, 'go');
+    setCue('wait', `${from} ${to}`, 'sing along');
+    after((n1 - engine.now()) * 1000, () => setCue('go', from, 'sing'));
+    after((n2 - engine.now()) * 1000, () => setCue('go', to, 'sing'));
     after((end2 - engine.now()) * 1000 + 400, ivNext);
   });
 }
 
 function ivNext() {
   const p = round.pair;
-  lampSet('', IV[p.iv].name);
-  $('lampSub').textContent = p.label;
+  lampSet('', p.label);
+  $('lampSub').textContent = walk(p);
+  if (round.allMemorized) {
+    const sel = ivSelected();
+    const name = sel.length > 1 ? 'these intervals' : IV[sel[0]].name.toLowerCase();
+    lampSet('good', 'memorized');
+    $('lampSub').textContent = `every ${name} pair`;
+    sound('great');
+    say(`Every ${name} pair memorized`, `Keep going to review them, or ${ivSuggestion(sel)}`, 'good');
+    if (settings.auto) after(5000, intervalRound);
+    return;
+  }
   if (settings.auto) after(600, intervalRound);
-  else say(`${p.label} is ${aName(p.iv)}`, `${explain(p)} Press Next for another.`);
+  else say(p.label, `${walk(p)}. Press Next for another.`);
 }
 
-/** The answer buttons under the panel; live only while a pair is waiting to be named. */
+/** What to drill after every pair of `sel` is memorized: the family sibling, then the family mixed, then the next family. */
+function ivSuggestion(sel) {
+  const done = (id) => intervalPairs([id], settings.ivDir).every((p) => memorized(ivStats[p.key]));
+  const fams = FAMILIES.filter((f) => f.id !== 'all');
+  const fam = fams.find((f) => sel.every((id) => f.ids.includes(id)));
+  const lower = (id) => IV[id].name.toLowerCase();
+  if (fam) {
+    const todo = fam.ids.find((id) => !sel.includes(id) && !done(id));
+    if (todo) return `pick the next one: ${lower(todo)}. Once it's memorized too, tap Mix: ${fam.label} to tell them apart.`;
+    if (sel.length < fam.ids.length) return `tap Mix: ${fam.label} to tell them apart.`;
+  }
+  const lastFam = fams.findIndex((f) => f.ids.includes(sel[sel.length - 1]));
+  const nextFam = fams[(lastFam + 1) % fams.length];
+  const first = nextFam.ids.find((id) => !done(id)) || nextFam.ids[0];
+  return `move on: pick ${lower(first)}.`;
+}
+
+/** The syllable buttons under the panel; live only while a pair is waiting for its second syllable. */
 function renderIvAnswers() {
   const el = $('ivAnswers');
-  el.hidden = !settings.ivName;
-  if (!settings.ivName) return;
+  el.hidden = !settings.ivQuiz;
+  if (!settings.ivQuiz) return;
   const r = round && round.kind === 'interval' ? round : null;
   const asking = r && state === S.ASKING;
-  el.innerHTML = ivChoices()
-    .map((id, i) => {
-      const mark = r && r.named ? (id === r.pair.iv ? 'right' : id === r.named ? 'wrong' : '') : '';
-      return `<button type="button" class="iv-ans" data-iv="${id}" data-mark="${mark}"${asking ? '' : ' disabled'}><b>${IV[id].name}</b>${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}</button>`;
-    })
-    .join('');
+  el.innerHTML = SOLFEGE.map((syl, i) => {
+    const mark = r && r.picked !== null ? (i === r.pair.to ? 'right' : i === r.picked ? 'wrong' : '') : '';
+    return `<button type="button" class="iv-ans" data-syl="${i}" data-mark="${mark}"${asking ? '' : ' disabled'}><b>${syl}</b><kbd>${i + 1}</kbd></button>`;
+  }).join('');
 }
 
 function setIvSet(ids) {
   settings.ivSet = INTERVALS.map((i) => i.id).filter((id) => ids.includes(id));
   store.saveSettings(settings);
   renderIntervals();
-  renderIvAnswers();
 }
 
 function initIntervals() {
@@ -1091,21 +1118,16 @@ function initIntervals() {
   });
   $('ivPick').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-iv]');
-    if (!b) return;
-    const sel = ivSelected();
-    const id = b.dataset.iv;
-    if (!sel.includes(id)) setIvSet([...sel, id]);
-    else if (sel.length > 1) setIvSet(sel.filter((x) => x !== id)); // keep at least one
+    if (b) setIvSet([b.dataset.iv]); // one interval at a time; the mix buttons combine them
   });
   $('ivAnswers').addEventListener('click', (e) => {
     const b = e.target.closest('button.iv-ans');
     if (!b || b.disabled) return;
     if (e.detail > 0) b.blur();
-    answerInterval(b.dataset.iv);
+    answerSyllable(Number(b.dataset.syl));
   });
-  $('ivBy').addEventListener('change', renderIntervals);
   onClick('btnResetIntervals', () => {
-    if (!Object.keys(ivStats).length || !confirm('Clear the interval log?')) return;
+    if (!Object.keys(ivStats).length || !confirm('Forget which solfège pairs you have memorized?')) return;
     ivStats = {};
     store.saveIntervals(ivStats);
     renderScore();
@@ -1120,16 +1142,25 @@ function renderIntervals() {
   }
   for (const b of $('ivPick').children) b.setAttribute('aria-pressed', String(sel.includes(b.dataset.iv)));
 
-  // Every pair being drilled, grouped by interval: the map you're learning.
+  // Every pair being drilled, grouped by interval, with how close each is to memorized.
   const pairs = intervalPairs(sel, settings.ivDir);
-  $('ivPairs').innerHTML = `<p class="focus-sum">Drilling <b>${pairs.length}</b> solfège pairs${settings.ivDir === 'both' ? ', up and down' : settings.ivDir === 'down' ? ', going down' : ''}:</p>${sel
-    .map((id) => `<div class="iv-group"><b>${IV[id].name}</b><span>${pairs.filter((p) => p.iv === id).map((p) => p.label).join(' · ')}</span></div>`)
-    .join('')}`;
+  const chip = (p) => {
+    const st = ivStats[p.key];
+    const known = memorized(st);
+    const label = known ? 'memorized' : st && st.recalled ? `${st.streak || 0} of ${MEMORIZED}` : 'new';
+    return `<span class="iv-pair ${known ? 'known' : ''}"><b>${p.label}</b><i>${label}</i></span>`;
+  };
+  $('ivPairs').innerHTML = sel
+    .map((id) => {
+      const ps = pairs.filter((p) => p.iv === id);
+      const known = ps.filter((p) => memorized(ivStats[p.key])).length;
+      return `<div class="iv-group"><b>${IV[id].name}</b><span>${known} of ${ps.length} memorized</span></div><div class="iv-pairgrid">${ps.map(chip).join('')}</div>`;
+    })
+    .join('') + (settings.ivQuiz ? '' : '<p class="focus-sum">Memorizing is only tracked when you pick the syllable before you sing.</p>');
 
-  const by = $('ivBy').value;
-  const rows = intervalTable(ivStats, by);
+  const rows = pairTable(ivStats);
   if (!rows.length) {
-    $('ivLog').innerHTML = '<p class="empty">Nothing logged yet. The pairs you get wrong will rise to the top, with what you mistook them for.</p>';
+    $('ivLog').innerHTML = `<p class="empty">Nothing yet. A pair is memorized after ${MEMORIZED} right picks in a row; the ones you miss rise to the top, with the syllable you picked instead.</p>`;
     return;
   }
   const bar = (ok, n) => {
@@ -1138,11 +1169,9 @@ function renderIntervals() {
     const color = p < 0.5 ? 'var(--bad)' : p < 0.8 ? 'var(--warn)' : 'var(--good)';
     return `<span class="bar"><i style="--w:${Math.round(p * 100)}%;--c:${color}"></i><em>${ok}/${n}</em></span>`;
   };
-  const row = (r) => {
-    const name = by === 'pair' ? `${r.id.replace(/([↑↓])/, ' $1 ')} <small>${IV[r.iv].name}</small>` : IV[r.id].name;
-    return `<tr><td class="name">${name}</td><td>${bar(r.nameOk, r.named)}</td><td>${bar(r.singOk, r.sung)}</td><td>${r.confused ? IV[r.confused].name : '–'}</td></tr>`;
-  };
-  $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>${by === 'pair' ? 'Pair' : 'Interval'}</th><th>Named</th><th>Sung clean</th><th>Mixed up with</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
+  const row = (r) =>
+    `<tr><td class="name">${r.key.replace(/([↑↓])/, ' $1 ')} <small>${IV[r.iv].name}</small></td><td>${r.memorized ? '<span class="tag easy">memorized</span>' : `<span class="tag new">${r.streak || 0} of ${MEMORIZED}</span>`}</td><td>${bar(r.recallOk, r.recalled)}</td><td>${bar(r.singOk, r.sung)}</td><td>${r.confused || '–'}</td></tr>`;
+  $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Pair</th><th></th><th>Picked right</th><th>Sung clean</th><th>Picked instead</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------- zigzag
@@ -1372,7 +1401,7 @@ function renderMode() {
     if (mode === 'practice') say('Find the note. Then land on it.', 'One note at a time, starting where your voice sits. The range widens as you nail each one.');
     else if (mode === 'focus') say(`Focus: ${noteName(focusMidi())}`, 'One note on repeat, a different instrument each time. Pick the note below, or tap any note under Practice → Your notes.');
     else if (mode === 'zigzag') say('Hear the zigzag. Sing it back.', 'Short patterns that keep changing direction, played fast. Sing each one back at your own pace; the tempo rises as you get them right.');
-    else if (mode === 'intervals') say('Name it. Then sing it.', 'A solfège pair in a key, like re ↑ fa. Name the interval, hear the first note, sing the second, then sing the name on the two notes. Pick the intervals below.');
+    else if (mode === 'intervals') say('Pick an interval. Learn its solfège.', 'Each rep shows a syllable, like re ↑ ?. Pick the one your interval away, hear the first note, sing the second, then sing both syllables on the notes. Choose the interval below.');
     else if (mode === 'free') say('Just the analyzer', 'No notes from the app and no scoring. Press Start, then play your own piano and sing — your pitch shows live against the nearest note.');
     else say('Hear a note. Sing it back.', 'Your first try is blind. Miss it, and the pitch analyzer switches on for a second try.');
   }
@@ -1491,7 +1520,7 @@ function renderScore() {
     $('chipB').textContent = zzSession.streak;
   } else if (mode === 'intervals') {
     $('chipA').textContent = ivSession.n ? pctText(ivSession.ok / ivSession.n) : '–';
-    $('chipALabel').textContent = 'all right';
+    $('chipALabel').textContent = 'right';
     $('chipB').textContent = ivSession.streak;
   } else {
     $('chipA').textContent = pctText(now.pct);
@@ -1618,8 +1647,7 @@ const FIELDS = [
   ['setPocketMin', 'pocketMinutes'],
   ['ivDir', 'ivDir'],
   ['ivKey', 'ivKey'],
-  ['ivName', 'ivName'],
-  ['ivSpeak', 'ivSpeak'],
+  ['ivQuiz', 'ivQuiz'],
   ['ivEcho', 'ivEcho'],
   ['zzLen', 'zzLen'],
   ['zzLeap', 'zzLeap'],
@@ -1677,7 +1705,7 @@ function initSettings() {
       if (key === 'ivKey') keyNow.iv = null; // a new key setting starts a new key
       if (key === 'zzKey') keyNow.zz = null;
       if (key === 'zzTempo') zzRun = 0; // a tempo you set starts a fresh count
-      if (key === 'ivName') renderIvAnswers();
+      if (key === 'ivQuiz') renderIvAnswers();
       if (key === 'timbre' && engine.running) engine.useTimbre(settings.timbre);
       if (key === 'speakerFix' && engine.running) {
         stop(); // the audio route is chosen when audio starts
@@ -1799,10 +1827,8 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('pocket').hidden) return void ($('pocket').hidden = true);
   if (!$('pocket').hidden) return e.preventDefault(); // locked: no shortcuts
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('select, input, button, a')) return;
-  if (state === S.ASKING && /^[1-9]$/.test(e.key)) {
-    const id = ivChoices()[Number(e.key) - 1];
-    if (id) answerInterval(id);
-  } else if (e.code === 'Space') {
+  if (state === S.ASKING && /^[1-7]$/.test(e.key)) answerSyllable(Number(e.key) - 1);
+  else if (e.code === 'Space') {
     e.preventDefault();
     mainAction();
   } else if (e.key === 'r') replay();

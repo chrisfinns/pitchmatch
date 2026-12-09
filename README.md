@@ -8,18 +8,20 @@ Drill one note on repeat. Pick it in the Focus card, or tap any note under Pract
 
 **Pocket mode** (in the Focus card) runs it hands-free with your eyes closed or the phone in a pocket: the screen stays awake (Wake Lock) behind a black lock screen that ignores stray touches (hold the button to unlock), results are sounds only, and every 2, 5 or 10 minutes it moves to a new note (untried notes first, then the ones you land least) and announces it by voice. The phone must stay unlocked: browsers stop the mic when the screen locks.
 
-## Intervals mode
+## Solfège mode
 
-Ties solfège to interval names. Each rep is a pair of syllables from the major scale in a key, like **re ↑ fa**:
+Memorize which solfège pairs make each interval, by syllable, not by name. Interval names are never spoken or sung.
+
+**Pick one interval** in the card, e.g. Major 3rd. Every rep is one of its pairs from the major scale (do ↑ mi, fa ↑ la, sol ↑ ti) until you have them all memorized:
 
 1. **Hear the key.** An I–IV–V–I cadence when the key is new, just the tonic chord after that. The key is random and changes every 5 reps or every rep, or you can fix it.
-2. **Name it.** Tap the interval, or press its number key. A wrong answer shows the right one and the rule behind it, e.g. *re up to fa: a 3rd (re, mi, fa) with the mi–fa half step inside, so it's a minor 3rd*. You can switch this step off.
+2. **Pick the syllable.** The panel shows **fa ↑ ?**. Tap the syllable (or press 1–7 for do–ti). A wrong pick shows the right one and the scale walk between them, e.g. *fa · sol · la — all whole steps*. You can switch this step off.
 3. **Sing it.** You hear the first note, then sing the second. It's judged like a practice landing: one short, clean note.
-4. **Hear it named.** The pair plays again and the name is spoken. Then the two notes play once more for you to sing the name on them: "mi-nor" on re, "third" on fa.
+4. **Sing both syllables.** The pair plays again, then once more while the panel shows "fa" on the first note and "la" on the second, for you to sing along. Can be switched off.
 
-**Pick what to drill** in the Intervals card: any set of intervals, or one family at a time (2nds, 3rds, 4ths · 5ths, 6ths, 7ths, All), going up, down, or both. The card lists every solfège pair in the set, grouped by interval. That list is the map you're learning. When two or more intervals are picked, the answer buttons are only those. With one picked you choose from all of them.
+A pair is **memorized** after 3 right picks in a row; a wrong pick resets it. Pairs not yet memorized come up most, the ones you miss more often still. Once every pair of the interval is memorized, the app suggests the next one. When both intervals of a family are memorized, tap **Mix** (2nds, 3rds, 4ths · 5ths, 6ths, 7ths, All) to drill them together and tell them apart. Direction can be up, down, or both.
 
-Pairs you get wrong come up more often. The log ranks intervals, or individual solfège pairs, hardest first: how often you named each one right, how often you sang it clean, and what you most often mistook it for.
+The log lists every pair, unmemorized first: how often you picked it right, how often you sang it clean, and which syllable you picked instead.
 
 The rule is spelled out under **The rule**. The major scale's only half steps are mi–fa and ti–do. Count the syllables to get the interval's number, and each half step between the two notes makes it a semitone smaller.
 

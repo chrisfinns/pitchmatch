@@ -6,7 +6,7 @@ const KEY_SETTINGS = 'pitchmatch.settings.v1';
 const KEY_LOG = 'pitchmatch.log.v1';
 const KEY_PRACTICE = 'pitchmatch.practice.v1';
 const KEY_FOCUS = 'pitchmatch.focus.v1';
-const KEY_INTERVALS = 'pitchmatch.intervals.v1';
+const KEY_INTERVALS = 'pitchmatch.solfege.v1'; // v1 of the intervals log logged interval names; this one logs syllables
 const KEY_ZIGZAG = 'pitchmatch.zigzag.v1';
 const MAX_LOG = 3000;
 
@@ -16,12 +16,11 @@ export const DEFAULTS = {
   focusRotate: true, // focus mode: a different instrument every rep
   pocket: false, // focus mode, hands-free: screen awake and locked, note changes on a timer
   pocketMinutes: 5,
-  ivSet: ['m3', 'M3'], // intervals mode: the intervals drilled (ids in intervals.js)
+  ivSet: ['m3'], // solfège mode: the interval(s) whose pairs are drilled (ids in intervals.js)
   ivDir: 'up', // up | down | both
   ivKey: 'every5', // every5 | every1 (a new random key that often) | '0'–'11' (a fixed key, C = 0)
-  ivName: true, // name the interval before singing it
-  ivSpeak: true, // say the interval's name after each rep
-  ivEcho: true, // then play the two notes again, for you to sing the name on them
+  ivQuiz: true, // pick the second syllable before singing it
+  ivEcho: true, // then play the two notes again, for you to sing the syllables on them
   zzLen: 4, // zigzag: notes per pattern
   zzLeap: 2, // largest move in scale steps: 1 = 2nds, 2 = 3rds, 3 = 4ths, 4 = 5ths
   zzTurns: 'every', // change direction at every note, or 'mixed' (every 1–3 notes)
@@ -84,7 +83,7 @@ export function loadFocus() {
   return f && typeof f === 'object' && !Array.isArray(f) ? f : {};
 }
 export const saveFocus = (f) => write(KEY_FOCUS, f);
-/** Intervals results: { [pair key]: { iv, named, nameOk, sung, singOk, recent, wrong } } (see intervals.js) */
+/** Solfège results: { [pair key]: { iv, recalled, recallOk, streak, sung, singOk, recent, wrong } } (see intervals.js recordRep) */
 export function loadIntervals() {
   const f = read(KEY_INTERVALS);
   return f && typeof f === 'object' && !Array.isArray(f) ? f : {};
