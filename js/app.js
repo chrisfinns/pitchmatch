@@ -14,7 +14,7 @@ import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
 import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
 import { INTERVALS, IV, FAMILIES, SOLFEGE, intervalPairs, explain, placePair, pickPair, recordRep, intervalTable } from './intervals.js';
-import { genPattern, segmentNotes, matchPattern, nextTempo, degName } from './zigzag.js';
+import { genPattern, segmentNotes, matchPattern, nextTempo, degName, rollLayout } from './zigzag.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
 import * as store from './store.js';
@@ -471,7 +471,10 @@ function autoPlayBack(ok) {
 function mainAction() {
   if (state === S.IDLE) start();
   else if (state === S.BETWEEN) secondTry();
-  else if (state === S.DONE) begin();
+  else if (state === S.DONE) {
+    if (round && round.kind === 'zigzag' && !round.solved) return zzRetry(); // until it's clean
+    begin();
+  }
 }
 
 function skip() {
@@ -1151,7 +1154,7 @@ function renderIntervals() {
 function zigzagRound() {
   const k = nextKey('zz');
   const pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
-  round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0 };
+  round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0, attempt: 1, solved: false };
   lastTake = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -1180,9 +1183,11 @@ function judgeZigzag(ev) {
   const r = matchPattern(p.midis, sung, { anyOctave: settings.anyOctave });
   const clean = r.right === n && r.extra === 0;
 
-  // Tempo: the staircase moves only on patterns heard once (a replay makes it easier).
+  // Tempo: only a pattern's first try moves the staircase, and a clean one only
+  // if it was heard once (a replay makes it easier). Retries never move it.
   let tempoNote = '';
-  if (settings.zzAdapt) {
+  const first = round.attempt === 1;
+  if (settings.zzAdapt && first) {
     if (clean && round.plays > 1) tempoNote = ' You replayed it, so the tempo stays.';
     else {
       const next = nextTempo(settings.zzTempo, zzRun, clean);
@@ -1193,13 +1198,17 @@ function judgeZigzag(ev) {
       syncSettings();
     }
   }
-  const best = clean && round.plays === 1 && round.bpm > (zzStats.best || 0);
+  const best = clean && first && round.plays === 1 && round.bpm > (zzStats.best || 0);
   if (best) zzStats.best = round.bpm;
-  zzStats.log.push({ ts: Date.now(), bpm: round.bpm, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra });
+  zzStats.log.push({ ts: Date.now(), bpm: round.bpm, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra, attempt: round.attempt });
   store.saveZigzag(zzStats);
-  zzSession.n++;
-  if (clean) zzSession.clean++;
-  zzSession.streak = clean ? zzSession.streak + 1 : 0;
+  // Session score counts patterns, by their first try.
+  if (first) {
+    zzSession.n++;
+    if (clean) zzSession.clean++;
+    zzSession.streak = clean ? zzSession.streak + 1 : 0;
+  }
+  round.solved = clean;
 
   const wrong = r.notes
     .map((x, i) => (x.ok ? '' : x.sung === null ? `note ${i + 1} (${zzName(x.target)}) was missing` : `note ${i + 1}: you sang ${zzName(x.sung)}, it was ${zzName(x.target)}`))
@@ -1218,76 +1227,122 @@ function judgeZigzag(ev) {
     if (miss) sound('off', { dir: miss.cents < 0 ? -1 : 1 });
     else sound('again');
   }
+  const again = clean ? (first ? '' : ` Got it on try ${round.attempt}.`) : ' Same pattern again until it\'s clean — Skip for a new one.';
   say(
     clean ? `Clean at ♩ = ${round.bpm}` : `${r.right} of ${n} notes`,
-    `${clean ? `All ${n} notes right.` : `${wrong.join('; ')}.`.replace(/^./, (c) => c.toUpperCase())}${extra}${tuning}${tempoNote}`,
+    `${clean ? `All ${n} notes right.` : `${wrong.join('; ')}.`.replace(/^./, (c) => c.toUpperCase())}${extra}${tuning}${tempoNote}${again}`,
     clean ? 'good' : r.right >= n - 1 ? 'ok' : 'bad',
   );
   renderScore();
 
-  // After a miss: your take (per the playback setting), then the pattern slowly with the dot following along.
+  // After a miss: your take (per the playback setting), then the pattern slowly
+  // with the playhead sweeping the roll, then the same pattern again.
   let t = engine.now() + 0.6;
   if (lastTake && (settings.playback === 'always' || (!clean && settings.playback === 'miss'))) t = engine.playTake(lastTake.samples, t) + 0.4;
   if (!clean) t = zzPlay(Math.min(round.bpm, Math.max(70, round.bpm * 0.5)), t) + 0.3;
   quietUntil(t);
-  if (settings.auto) after((t - engine.now()) * 1000 + (clean ? 900 : 1500), zigzagRound);
+  if (settings.auto) after((t - engine.now()) * 1000 + (clean ? 900 : 1500), clean ? zigzagRound : zzRetry);
 }
 
-/** The pattern at `bpm`, with the contour's dot following each note. Returns when it ends (context time). */
+/** The same pattern again, at its own tempo, until you sing it clean. */
+function zzRetry() {
+  if (!round || round.kind !== 'zigzag') return begin();
+  round.attempt++;
+  round.tryNo = 2;
+  round.solved = false;
+  lampSet('');
+  zzView(null); // by ear again: the roll comes back with your result
+  playReference(false);
+}
+
+/** The pattern at `bpm`, with the playhead sweeping across the piano roll. Returns when it ends (context time). */
 function zzPlay(bpm, at = engine.now() + 0.1) {
   const midis = round.pattern.midis;
   const beat = 60 / bpm;
   const end = playNotes(midis, at, bpm);
-  midis.forEach((_, i) => after((at + i * beat - engine.now()) * 1000, () => zzHighlight(i)));
+  midis.forEach((_, i) => after((at + i * beat - engine.now()) * 1000, () => zzHighlight(i, beat)));
   after((end - engine.now()) * 1000, () => zzHighlight(-1));
   quietUntil(end);
   return end;
 }
 
-function zzHighlight(i) {
-  for (const g of $('zzView').querySelectorAll('[data-i]')) g.classList.toggle('now', Number(g.dataset.i) === i);
+const ROLL = { W: 600, H: 300, GUT: 76, PAD: 4 };
+
+/** Light note i's block and sweep the playhead across its column over one beat (i < 0: done). */
+function zzHighlight(i, beat = 0) {
+  const view = $('zzView');
+  const blocks = view.querySelectorAll('[data-i]');
+  for (const g of blocks) g.classList.toggle('now', Number(g.dataset.i) === i);
+  const head = view.querySelector('.pr-head');
+  if (!head) return;
+  if (i < 0) return void head.classList.remove('on');
+  const colW = (ROLL.W - ROLL.GUT) / blocks.length;
+  if (i === 0) {
+    head.style.transition = 'none';
+    head.style.transform = 'translateX(0px)';
+    void head.getBoundingClientRect(); // start the sweep from the left edge
+  }
+  head.classList.add('on');
+  head.style.transition = `transform ${beat}s linear`;
+  head.style.transform = `translateX(${(i + 1) * colW}px)`;
 }
 
-/** The pattern's contour in the panel: the target line, where you sang each note, and the syllables. */
+/**
+ * The pattern as a piano roll, read left to right like a DAW: a row per
+ * semitone (scale notes labelled in solfège, the ones between them thin and
+ * dark like black keys, so a half step is two touching rows), a block per
+ * note, and once you have sung, a bar in each column at the pitch you sang.
+ */
 function zzView(p, r = null) {
   const el = $('zzView');
   if (!p) {
     el.innerHTML = '';
     return;
   }
+  const { W, H, GUT, PAD } = ROLL;
   const n = p.midis.length;
-  const W = 600;
-  const H = 150;
-  const pad = 30;
+  const tonic = round.key.tonic;
   const sung = r ? r.notes.map((x) => x.sung).filter((m) => m !== null) : [];
-  let lo = Math.min(...p.midis) - 1;
-  let hi = Math.max(...p.midis) + 1;
-  lo = Math.max(lo - 3, Math.min(lo, ...sung.map(Math.floor)));
-  hi = Math.min(hi + 3, Math.max(hi, ...sung.map(Math.ceil)));
-  const x = (i) => (n === 1 ? W / 2 : pad + (i * (W - 2 * pad)) / (n - 1));
-  const y = (m) => 12 + ((hi - Math.max(lo, Math.min(hi, m))) / (hi - lo)) * (H - 44);
-  const line = p.midis.map((m, i) => `${x(i)},${y(m)}`).join(' ');
-  const notes = p.midis
-    .map((m, i) => {
-      const res = r && r.notes[i];
-      let mark = '';
-      if (res && res.sung !== null) {
-        const c = res.ok ? 'var(--good)' : 'var(--bad)';
-        mark = `${res.ok ? '' : `<line x1="${x(i)}" y1="${y(m)}" x2="${x(i)}" y2="${y(res.sung)}" stroke="${c}" stroke-dasharray="4 4" stroke-width="2"/>`}<circle cx="${x(i)}" cy="${y(res.sung)}" r="7" fill="${c}"/>`;
-      } else if (res) mark = `<text x="${x(i)}" y="${y(m) + 6}" class="zz-x">×</text>`;
-      return `<g data-i="${i}"><circle class="zz-t" cx="${x(i)}" cy="${y(m)}" r="11"/>${mark}<text x="${x(i)}" y="${H - 6}" class="zz-name">${degName(p.degs[i])}</text></g>`;
+  const L = rollLayout(p.midis, sung, { tonic, top: PAD, height: H - 2 * PAD });
+  const colW = (W - GUT) / n;
+  const x = (i) => GUT + i * colW;
+  const isDo = (m) => pc(m - tonic) === 0;
+
+  const grid = L.rows
+    .map((row) => {
+      const cls = `pr-row${row.inKey ? (isDo(row.m) ? ' pr-do' : '') : ' pr-black'}`;
+      const label = row.inKey ? `<text x="${GUT - 10}" y="${row.y + row.h / 2}" class="pr-label${isDo(row.m) ? ' pr-do' : ''}">${zzName(row.m)}</text>` : '';
+      return `<rect x="${GUT}" y="${row.y}" width="${W - GUT}" height="${row.h}" class="${cls}"/>${label}`;
     })
     .join('');
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="The pattern's shape: ${p.degs.map(degName).join(', ')}"><polyline points="${line}" class="zz-line"/>${notes}</svg>`;
+  const cols = Array.from({ length: n - 1 }, (_, i) => `<line x1="${x(i + 1)}" y1="${PAD}" x2="${x(i + 1)}" y2="${H - PAD}" class="pr-col"/>`).join('');
+  const blocks = p.midis
+    .map((m, i) => {
+      const row = L.rows.find((rw) => rw.m === m);
+      const res = r && r.notes[i];
+      const cls = !res ? '' : res.ok ? ' ok' : res.sung === null ? ' missing' : ' bad';
+      let mark = '';
+      if (res && res.sung !== null) {
+        const y = L.yOf(res.sung);
+        mark = `<rect x="${x(i) + colW * 0.16}" y="${y - 4}" width="${colW * 0.68}" height="8" rx="4" class="pr-sung${res.ok ? ' ok' : ' bad'}"/>`;
+        if (!res.ok) {
+          const below = y > row.y + row.h / 2;
+          mark += `<text x="${x(i) + colW / 2}" y="${below ? y + 26 : y - 14}" class="pr-tag">${zzName(res.sung)}</text>`;
+        }
+      }
+      return `<g data-i="${i}"><rect x="${x(i) + 6}" y="${row.y + 1.5}" width="${colW - 12}" height="${Math.max(5, row.h - 3)}" rx="6" class="pr-note${cls}"/>${mark}</g>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Piano roll of the pattern: ${p.degs.map(degName).join(', ')}">${grid}${cols}${blocks}<rect class="pr-head" x="${GUT - 2}" y="0" width="4" height="${H}" rx="2"/></svg>`;
 }
 
 function renderZigzag() {
   const out = $('zzTempoOut');
   out.textContent = `♩ ${settings.zzTempo} · ${(settings.zzTempo / 60).toFixed(1)}/s`;
   const recent = zzStats.log.slice(-20).reverse();
-  $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean · run <b>${zzSession.streak}</b>`;
+  $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean first time · run <b>${zzSession.streak}</b>`;
   if (!recent.length) {
-    $('zzLog').innerHTML = '<p class="empty">Press Start. Each pattern plays once at the tempo above; sing it back at your own pace. The ones you miss show here with the wrong notes marked.</p>';
+    $('zzLog').innerHTML = '<p class="empty">Press Start. Each pattern plays once at the tempo above; sing it back at your own pace. Miss one and it repeats until you sing it clean. Every try shows here with the wrong notes marked.</p>';
     return;
   }
   const row = (e) => {
@@ -1300,7 +1355,8 @@ function renderZigzag() {
       .join('');
     const right = e.ok.filter(Boolean).length;
     const clean = right === e.ok.length && !e.extra;
-    return `<div class="zz-row"><span class="r ${clean ? 'first' : 'miss'}">${right}/${e.ok.length}</span><span class="n">♩ ${e.bpm}</span><span class="zz-notes">${notes}</span><span class="t">${time}</span></div>`;
+    const again = e.attempt > 1 ? `<i class="zz-try">try ${e.attempt}</i>` : '';
+    return `<div class="zz-row"><span class="r ${clean ? 'first' : 'miss'}">${right}/${e.ok.length}</span><span class="n">♩ ${e.bpm}</span><span class="zz-notes">${again}${notes}</span><span class="t">${time}</span></div>`;
   };
   $('zzLog').innerHTML = `<div class="hist">${recent.map(row).join('')}</div>`;
 }
@@ -1392,7 +1448,7 @@ function micError(err) {
 function renderControls() {
   document.body.dataset.state = state;
   const main = $('btnMain');
-  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: { intervals: 'Next pair', zigzag: 'Next pattern' }[mode] || 'Next note', free: 'Listening…' }[state];
+  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: { intervals: 'Next pair', zigzag: round && round.kind === 'zigzag' && !round.solved ? 'Try again' : 'Next pattern' }[mode] || 'Next note', free: 'Listening…' }[state];
   main.disabled = ![S.IDLE, S.BETWEEN, S.DONE].includes(state);
   $('btnReplay').disabled = !(round && round.midi && [S.ASKING, S.LISTENING, S.FINDING, S.BETWEEN, S.DONE].includes(state));
   $('btnSkip').disabled = state === S.IDLE || state === S.FREE;
@@ -1405,7 +1461,7 @@ function renderControls() {
   else if (round && round.kind === 'calibrate') badge = 'Home note';
   else if (round && round.kind === 'focus') badge = `${noteName(round.midi)} · ${soundName(round.timbre)}`;
   else if (round && round.kind === 'interval') badge = round.pair.label;
-  else if (round && round.kind === 'zigzag') badge = `${round.pattern.midis.length} notes · ♩ ${round.bpm}`;
+  else if (round && round.kind === 'zigzag') badge = `${round.pattern.midis.length} notes · ♩ ${round.bpm}${round.attempt > 1 ? ` · try ${round.attempt}` : ''}`;
   else if (round) badge = `${noteName(round.midi)} · ${round.kind === 'find' ? 'find it' : round.cold ? 'cold check' : round.review ? 'review' : 'land it'}`;
   $('tryBadge').textContent = badge;
   const key = $('keyBadge');

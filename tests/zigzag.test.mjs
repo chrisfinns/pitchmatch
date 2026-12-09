@@ -154,3 +154,36 @@ test('phrase capture: gaps between notes keep it going; real silence ends it', (
   }
   assert.deepEqual(ev2, ['armed', 'onset', 'short', 'armed']);
 });
+
+// ---- piano-roll layout ---------------------------------------------------
+
+import { rollLayout } from '../js/zigzag.js';
+
+test('roll: a row per semitone, scale notes tall and the rest thin, filling the height', () => {
+  // C major: do=60, re=62, mi=64, fa=65
+  const L = rollLayout([60, 64, 62, 65], [], { tonic: 0, height: 200 });
+  assert.equal(L.lo, 59);
+  assert.equal(L.hi, 66);
+  assert.deepEqual(L.rows.map((r) => r.m), [66, 65, 64, 63, 62, 61, 60, 59]); // high at the top
+  const h = (m) => L.rows.find((r) => r.m === m).h;
+  assert.ok(Math.abs(h(61) / h(60) - 0.45) < 1e-9); // C#: thin
+  const last = L.rows[L.rows.length - 1];
+  assert.ok(Math.abs(last.y + last.h - 200) < 1e-9);
+});
+
+test('roll: a half step is two touching rows, a whole step has a strip between', () => {
+  const L = rollLayout([64, 65, 62], [], { tonic: 0 });
+  const r = (m) => L.rows.find((x) => x.m === m);
+  assert.ok(Math.abs(r(65).y + r(65).h - r(64).y) < 1e-9); // fa sits right on mi
+  assert.ok(r(63).h > 0 && Math.abs(r(64).y + r(64).h - r(63).y) < 1e-9 && Math.abs(r(63).y + r(63).h - r(62).y) < 1e-9); // mi | (E♭) | re
+  assert.ok(L.yOf(65) < L.yOf(64) && L.yOf(64) < L.yOf(62)); // higher = further up
+});
+
+test('roll: sung notes stretch the range a little, then clamp', () => {
+  const near = rollLayout([60, 62], [57.4], { tonic: 0 });
+  assert.equal(near.lo, 57);
+  assert.ok(near.yOf(57.4) > near.yOf(58)); // fractional, between rows
+  const far = rollLayout([60, 62], [40], { tonic: 0 });
+  assert.equal(far.lo, 56); // pad 1 + reach 3
+  assert.equal(far.yOf(40), far.yOf(56)); // clamped to the edge
+});

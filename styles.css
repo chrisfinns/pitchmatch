@@ -164,12 +164,29 @@ body[data-mode="zigzag"] .lamp[data-cue=""] b { font: 700 clamp(24px, 7vw, 34px)
 .zz-view { width: 100%; max-width: 560px; padding: 0 12px; }
 .zz-view:empty { display: none; }
 .zz-view svg { display: block; width: 100%; height: auto; overflow: visible; }
-.zz-line { fill: none; stroke: rgba(255, 255, 255, 0.35); stroke-width: 2.5; stroke-linejoin: round; }
-.zz-t { fill: rgba(255, 255, 255, 0.06); stroke: rgba(255, 255, 255, 0.7); stroke-width: 2.5; transition: r 0.08s, fill 0.08s; }
-.zz-view .now .zz-t { stroke: #fff; fill: #fff; stroke-width: 4; r: 16; }
-.zz-name { fill: rgba(255, 255, 255, 0.9); font: 600 17px var(--mono); text-anchor: middle; letter-spacing: 0; text-transform: none; }
-.zz-view .now .zz-name { fill: #fff; font-weight: 800; }
-.zz-x { fill: var(--bad); font: 800 24px system-ui, sans-serif; text-anchor: middle; }
+/* The piano roll: semitone rows, scale notes labelled, a block per note, your pitch as a bar. */
+body[data-mode="zigzag"] .lamp { height: auto; min-height: 240px; padding: 14px 0; }
+body[data-mode="zigzag"] .lamp[data-tone] { background-color: #0f1319; } /* keep the roll readable: colour the verdict, not the panel */
+body[data-mode="zigzag"] .lamp[data-tone="good"] b { color: var(--good); }
+body[data-mode="zigzag"] .lamp[data-tone="warn"] b { color: var(--warn); }
+body[data-mode="zigzag"] .lamp[data-tone="bad"] b { color: var(--bad); }
+.pr-row { fill: rgba(255, 255, 255, 0.07); stroke: rgba(0, 0, 0, 0.45); stroke-width: 1; }
+.pr-row.pr-do { fill: rgba(255, 255, 255, 0.12); }
+.pr-row.pr-black { fill: rgba(0, 0, 0, 0.45); }
+.pr-label { fill: rgba(255, 255, 255, 0.75); font: 600 23px var(--mono); text-anchor: end; dominant-baseline: central; letter-spacing: 0; text-transform: none; }
+.pr-label.pr-do { fill: #fff; font-weight: 800; }
+.pr-col { stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
+.pr-note { fill: rgba(255, 255, 255, 0.3); stroke: rgba(255, 255, 255, 0.8); stroke-width: 1.5; transition: fill 0.08s, stroke 0.08s; }
+.pr-note.ok { fill: rgba(110, 231, 183, 0.35); stroke: var(--good); }
+.pr-note.bad { fill: rgba(255, 255, 255, 0.16); stroke: rgba(255, 255, 255, 0.85); }
+.pr-note.missing { fill: none; stroke: var(--bad); stroke-dasharray: 6 4; }
+.zz-view .now .pr-note { fill: #fff; stroke: #fff; }
+.pr-sung { stroke: #0b0e12; stroke-width: 2; }
+.pr-sung.ok { fill: var(--good); }
+.pr-sung.bad { fill: var(--bad); }
+.pr-tag { fill: var(--bad); font: 700 22px var(--mono); text-anchor: middle; letter-spacing: 0; text-transform: none; }
+.pr-head { fill: #fff; opacity: 0; transition: opacity 0.12s; }
+.pr-head.on { opacity: 0.9; }
 .zz-controls { margin-bottom: 12px; }
 .zz-tempo { grid-column: span 2; }
 .zz-row { display: grid; grid-template-columns: 40px 58px 1fr auto; gap: 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
@@ -182,6 +199,7 @@ body[data-mode="zigzag"] .lamp[data-cue=""] b { font: 700 clamp(24px, 7vw, 34px)
 .zz-notes { font: 13px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zz-notes i { font-style: normal; color: var(--muted); margin: 0 3px; font-size: 11px; }
 .zz-notes .bad { color: var(--bad); font-weight: 700; text-decoration: underline; }
+.zz-notes .zz-try { color: var(--warn); margin: 0 8px 0 0; }
 
 /* Pocket mode: a black screen that swallows stray touches; hold the button to get out. */
 .pocket {

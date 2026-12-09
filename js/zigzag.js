@@ -186,3 +186,39 @@ export function nextTempo(tempo, run, clean) {
   if (run + 1 >= 2) return { tempo: Math.min(TEMPO_MAX, Math.round(tempo * 1.08)), run: 0 };
   return { tempo, run: run + 1 };
 }
+
+/**
+ * Layout for the piano-roll view: one row per semitone, top (high) to bottom.
+ * Scale notes of the key get full-height rows, the notes between them thin
+ * rows (like black keys), so a half step (mi–fa, ti–do) shows as two touching
+ * rows and a whole step as two rows with a strip between.
+ * Returns { lo, hi, rows: [{ m, inKey, y, h }], yOf(m) } where yOf maps a
+ * fractional MIDI note to the y of its row's centre (clamped to the range).
+ */
+export function rollLayout(targets, sung = [], { tonic = 0, top = 0, height = 200, thin = 0.45, pad = 1, reach = 3 } = {}) {
+  const inKey = (m) => MAJOR.includes(pc(m - tonic));
+  let lo = Math.min(...targets) - pad;
+  let hi = Math.max(...targets) + pad;
+  // Room for sung notes a little outside the pattern; further ones are clamped to the edge.
+  lo = Math.max(lo - reach, Math.min(lo, ...sung.map(Math.floor)));
+  hi = Math.min(hi + reach, Math.max(hi, ...sung.map(Math.ceil)));
+  const rows = [];
+  for (let m = hi; m >= lo; m--) rows.push({ m, inKey: inKey(m), w: inKey(m) ? 1 : thin });
+  const unit = height / rows.reduce((a, r) => a + r.w, 0);
+  let y = top;
+  for (const r of rows) {
+    r.y = y;
+    r.h = r.w * unit;
+    y += r.h;
+    delete r.w;
+  }
+  const at = new Map(rows.map((r) => [r.m, r]));
+  const mid = (m) => at.get(m).y + at.get(m).h / 2;
+  const yOf = (m) => {
+    const c = Math.max(lo, Math.min(hi, m));
+    const a = Math.floor(c);
+    const b = Math.ceil(c);
+    return a === b ? mid(a) : mid(a) + (mid(b) - mid(a)) * (c - a);
+  };
+  return { lo, hi, rows, yOf };
+}
