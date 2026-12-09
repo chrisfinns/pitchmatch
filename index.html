@@ -26,6 +26,7 @@
       <button id="modePractice" role="tab" aria-selected="true">Practice</button>
       <button id="modeTest" role="tab" aria-selected="false">Test</button>
       <button id="modeFocus" role="tab" aria-selected="false">Focus</button>
+      <button id="modeIntervals" role="tab" aria-selected="false">Intervals</button>
       <button id="modeFree" role="tab" aria-selected="false">Analyzer</button>
     </div>
     <div class="stage-top">
@@ -39,7 +40,8 @@
     <p id="detail" class="detail">Your first try is blind. Miss it, and the pitch analyzer switches on for a second try.</p>
     <div class="hold"><i id="holdBar"></i></div>
 
-    <div id="lamp" class="lamp" data-modes="practice focus" data-tone="" data-cue=""><b id="lampText"></b><small id="lampSub"></small></div>
+    <div id="lamp" class="lamp" data-modes="practice focus intervals" data-tone="" data-cue=""><b id="lampText"></b><small id="lampSub"></small></div>
+    <div id="ivAnswers" class="iv-answers" data-modes="intervals" role="group" aria-label="Name the interval"></div>
 
     <div class="scope-wrap" data-modes="test free">
       <div class="scope-head">
@@ -187,6 +189,46 @@
     <p class="focus-sum"><button id="btnPocketLock" class="btn small" type="button" hidden>Lock screen</button></p>
     <p class="focus-sum" id="pocketHint">Pocket mode: hands-free and eyes-closed. The screen stays on but ignores taps, the note changes on its own and is announced, and results are sounds only. Keep the phone unlocked: it stops if the screen locks.</p>
     <div id="focusBody"></div>
+  </section>
+
+  <section class="card" data-modes="intervals" aria-label="Intervals">
+    <div class="card-head">
+      <h2>Intervals to drill</h2>
+    </div>
+    <div class="iv-families" id="ivFamilies"></div>
+    <div class="iv-pick" id="ivPick" role="group" aria-label="Intervals"></div>
+    <div class="grid iv-controls">
+      <label>Direction
+        <select id="ivDir">
+          <option value="up">Up</option>
+          <option value="down">Down</option>
+          <option value="both">Up and down</option>
+        </select>
+      </label>
+      <label>Key <select id="ivKey"></select></label>
+      <label class="check"><input type="checkbox" id="ivName"> <span>Name it before you sing</span></label>
+      <label class="check"><input type="checkbox" id="ivSpeak"> <span>Say the name after</span></label>
+      <label class="check"><input type="checkbox" id="ivEcho"> <span>Then sing the name on the notes</span></label>
+    </div>
+    <div id="ivPairs" class="iv-pairs"></div>
+    <details class="iv-rule">
+      <summary>The rule</summary>
+      <p class="scale-map" aria-label="do, re, mi, half step, fa, sol, la, ti, half step, do"><span>do</span><i></i><span>re</span><i></i><span>mi</span><i class="half"></i><span>fa</span><i></i><span>sol</span><i></i><span>la</span><i></i><span>ti</span><i class="half"></i><span>do</span></p>
+      <p>The major scale has only two half steps: <b>mi–fa</b> and <b>ti–do</b>. Every other neighbour is a whole step.</p>
+      <p>Count the syllables for the number: do–mi is a 3rd (do, re, mi). Then look for mi–fa or ti–do between them. Each one inside makes the interval a semitone smaller: do–mi has none (major 3rd), re–fa has mi–fa (minor 3rd). Every 4th is perfect except fa–ti, and every 5th except ti–fa: those two are the tritone.</p>
+    </details>
+  </section>
+
+  <section class="card" data-modes="intervals" aria-label="Interval log">
+    <div class="card-head">
+      <h2>Hardest → easiest</h2>
+      <select id="ivBy" aria-label="Group by">
+        <option value="interval">By interval</option>
+        <option value="pair">By solfège pair</option>
+      </select>
+    </div>
+    <div id="ivLog"></div>
+    <p class="iv-reset"><button id="btnResetIntervals" class="btn ghost small" type="button">Reset interval log</button></p>
   </section>
 
   <section class="card" data-modes="practice" aria-label="Practice progress">

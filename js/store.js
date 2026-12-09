@@ -6,14 +6,21 @@ const KEY_SETTINGS = 'pitchmatch.settings.v1';
 const KEY_LOG = 'pitchmatch.log.v1';
 const KEY_PRACTICE = 'pitchmatch.practice.v1';
 const KEY_FOCUS = 'pitchmatch.focus.v1';
+const KEY_INTERVALS = 'pitchmatch.intervals.v1';
 const MAX_LOG = 3000;
 
 export const DEFAULTS = {
-  mode: 'practice', // practice | test | focus | free (analyzer only)
+  mode: 'practice', // practice | test | focus | intervals | free (analyzer only)
   focusNote: null, // focus mode's note (MIDI); null = start from the practice home note
   focusRotate: true, // focus mode: a different instrument every rep
   pocket: false, // focus mode, hands-free: screen awake and locked, note changes on a timer
   pocketMinutes: 5,
+  ivSet: ['m3', 'M3'], // intervals mode: the intervals drilled (ids in intervals.js)
+  ivDir: 'up', // up | down | both
+  ivKey: 'every5', // every5 | every1 (a new random key that often) | '0'–'11' (a fixed key, C = 0)
+  ivName: true, // name the interval before singing it
+  ivSpeak: true, // say the interval's name after each rep
+  ivEcho: true, // then play the two notes again, for you to sing the name on them
   rangePreset: 'baritone',
   low: 43,
   high: 64,
@@ -70,6 +77,12 @@ export function loadFocus() {
   return f && typeof f === 'object' && !Array.isArray(f) ? f : {};
 }
 export const saveFocus = (f) => write(KEY_FOCUS, f);
+/** Intervals results: { [pair key]: { iv, named, nameOk, sung, singOk, recent, wrong } } (see intervals.js) */
+export function loadIntervals() {
+  const f = read(KEY_INTERVALS);
+  return f && typeof f === 'object' && !Array.isArray(f) ? f : {};
+}
+export const saveIntervals = (f) => write(KEY_INTERVALS, f);
 
 /**
  * A record: { ts, midi, key: {tonic, scale}|null, degree, result: first|second|miss,

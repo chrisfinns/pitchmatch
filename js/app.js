@@ -4,17 +4,20 @@
 // the live analyzer → log it.
 // Practice: one note at a time — find it (live colour), then land on it cold;
 // the set of notes widens as each one is mastered (see practice.js).
+// Intervals: a solfège pair in a key — name the interval, hear the first note,
+// sing the second, then hear the pair and its name (see intervals.js).
 
 import { AudioEngine, IS_IOS, HAS_EARMASTER, SOUNDS, soundName } from './audio.js';
 import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
-import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel } from './music.js';
+import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
+import { INTERVALS, IV, FAMILIES, SOLFEGE, intervalPairs, explain, placePair, pickPair, recordRep, intervalTable } from './intervals.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
 import * as store from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const S = Object.freeze({ IDLE: 'idle', PLAYING: 'playing', LISTENING: 'listening', CAPTURING: 'capturing', FINDING: 'finding', BETWEEN: 'between', DONE: 'done', FREE: 'free' });
+const S = Object.freeze({ IDLE: 'idle', PLAYING: 'playing', ASKING: 'asking', LISTENING: 'listening', CAPTURING: 'capturing', FINDING: 'finding', BETWEEN: 'between', DONE: 'done', FREE: 'free' });
 const NOTE_DUR = 1.3;
 const LIVE_SPAN = 4;
 const LAND_HOLD = 0.75; // practice landings are short: it's the onset that matters
@@ -44,7 +47,7 @@ let lastFrame = null;
 let earlyVoice = 0;
 let statsScope = 'session';
 let meter = 0;
-let mode = ['test', 'focus', 'free'].includes(settings.mode) ? settings.mode : 'practice';
+let mode = ['test', 'focus', 'intervals', 'free'].includes(settings.mode) ? settings.mode : 'practice';
 let focusStats = store.loadFocus();
 let focusQueue = []; // upcoming instruments, shuffled each cycle
 let focusSession = { n: 0, clean: 0, streak: 0 };
@@ -58,6 +61,9 @@ let cue = { kind: '', word: '', sub: '' }; // the big WAIT / SING in the middle 
 let cleanStreak = 0;
 let soundUntil = 0;
 let lastTake = null; // your last sung note, in memory only: { samples, midi, timbre }
+let ivStats = store.loadIntervals();
+let ivSession = { n: 0, ok: 0, streak: 0 };
+let ivKeyNow = null; // the current key in intervals mode: { tonic, left } (reps left in it)
 
 // ---------------------------------------------------------------- flow
 
@@ -105,6 +111,7 @@ function begin() {
   if (mode === 'test') return newRound();
   if (mode === 'free') return freeRun();
   if (mode === 'focus') return focusRound();
+  if (mode === 'intervals') return intervalRound();
   scopeMode = 'idle';
   if (practice) practiceRound();
   else calibrate();
@@ -114,7 +121,9 @@ function stop() {
   pocketEnd();
   lastTake = null;
   engine.stop();
+  if (window.speechSynthesis) speechSynthesis.cancel();
   round = null;
+  ivKeyNow = null;
   lastFrame = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -157,9 +166,12 @@ function playReference(withContext) {
       setCue('wait', 'Wait', 'this is the note');
     });
   } else {
-    setCue('wait', 'Wait', 'listen');
     const counted = settings.clicks && round.kind !== 'find';
-    const lead = round.kind === 'focus'
+    if (round.kind === 'interval') setCue('wait', round.pair.label, `this is ${SOLFEGE[round.pair.from]}`);
+    else setCue('wait', 'Wait', 'listen');
+    const lead = round.kind === 'interval'
+      ? `Hear ${SOLFEGE[round.pair.to]} in your head${counted ? ' through the clicks' : ''}, then sing it.`
+      : round.kind === 'focus'
       ? `${soundName(timbre)}. ${counted ? 'Hear it through the clicks, then land on it.' : 'Hear it in your head, then land on it.'}`
       : round.cold
       ? 'Cold check — a note you locked in on an earlier day.'
@@ -167,10 +179,11 @@ function playReference(withContext) {
           find: 'Then sing, and steer until the panel goes green.',
           land: counted ? 'Hear it in your head through the clicks. Then land on it.' : 'Hear it in your head first. Then land on it.',
         }[round.kind];
-    say(round.tryNo === 1 ? 'Listen…' : 'Listen again…', lead || (counted ? 'Wait for the clicks, then sing it back.' : 'Wait for the note to finish, then sing it back.'));
+    say(round.kind === 'interval' ? `This is ${SOLFEGE[round.pair.from]}…` : round.tryNo === 1 ? 'Listen…' : 'Listen again…', lead || (counted ? 'Wait for the clicks, then sing it back.' : 'Wait for the note to finish, then sing it back.'));
   }
 
-  engine.playNote(round.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre });
+  // Intervals: the app plays the first note of the pair; you sing the second.
+  engine.playNote(round.kind === 'interval' ? round.ref : round.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre });
   // Listening opens as the note releases (or after a silent gap, to train holding
   // the pitch in memory); the tracker itself waits for real silence.
   const endMs = (at + NOTE_DUR - engine.now()) * 1000 + 60;
@@ -183,12 +196,12 @@ function playReference(withContext) {
     const first = at + NOTE_DUR + 0.1;
     for (let i = 0; i < clicks; i++) {
       engine.playClick(first + i * beat);
-      after((first + i * beat - engine.now()) * 1000, () => setCue('wait', 'Wait', `${gap > 0 ? 'hold it in your head · ' : 'sing in '}${clicks - i}`));
+      after((first + i * beat - engine.now()) * 1000, () => setCue('wait', cueWait(), `${gap > 0 ? 'hold it in your head · ' : `sing${cueTo()} in `}${clicks - i}`));
     }
     // Open the mic just after the last click, so it has heard silence before the beat you enter on.
     after((first + (clicks - 1) * beat - engine.now()) * 1000 + 80, listen);
   } else {
-    for (let k = gap; k >= 1; k--) after(endMs + (gap - k) * 1000, () => setCue('wait', 'Wait', `hold it in your head · ${k}`));
+    for (let k = gap; k >= 1; k--) after(endMs + (gap - k) * 1000, () => setCue('wait', cueWait(), `hold it in your head · ${k}`));
     // With no gap, let the piano's release (-30 dB after ~0.5 s) die down first,
     // so a speaker's tail in the mic isn't taken for an early start.
     after(endMs + (gap > 0 ? gap * 1000 : TAIL_MS), listen);
@@ -203,13 +216,21 @@ function listen() {
   earlyVoice = 0;
   setState(S.LISTENING);
   say(...prompt(), 'go');
-  setCue('wait', 'Wait'); // turns to SING once the tracker has heard silence
+  setCue('wait', cueWait()); // turns to SING once the tracker has heard silence
 }
 
-const holdFor = () => (round.kind === 'test' ? settings.hold : round.kind === 'land' || round.kind === 'focus' ? LAND_HOLD : 1);
+/** The big word while you wait: WAIT, or in intervals mode the pair you're about to sing. */
+const cueWait = () => (round && round.kind === 'interval' ? round.pair.label : 'Wait');
+const cueTo = () => (round && round.kind === 'interval' ? ` ${SOLFEGE[round.pair.to]}` : '');
+
+const holdFor = () => (round.kind === 'test' ? settings.hold : ['land', 'focus', 'interval'].includes(round.kind) ? LAND_HOLD : 1);
 
 function prompt() {
   if (round.kind === 'calibrate') return ['Sing any comfortable note', 'A relaxed “ah”, wherever your voice sits naturally. Hold it for a second — practice starts from there.'];
+  if (round.kind === 'interval') {
+    const p = round.pair;
+    return [`Sing ${SOLFEGE[p.to]}`, `A ${IV[p.iv].name.toLowerCase()} ${p.dir} from ${SOLFEGE[p.from]}. One short, clean note — no sliding.`];
+  }
   if (round.kind === 'land' || round.kind === 'focus') return ['Sing it', 'One short, clean note. Be on it from the first instant — no sliding.'];
   return ['Sing it', round.tryNo === 1 ? 'Blind try. Land straight on the pitch and hold it steady.' : 'Watch the analyzer. Hit the centre line from the very first instant.'];
 }
@@ -241,7 +262,7 @@ function onFrame(f) {
     earlyVoice = voiced ? earlyVoice + engine.frameDt : 0;
     if (earlyVoice > 0.5 && !cue.sub) {
       $('detail').textContent = 'Stop for a beat — let it go quiet, then start the note fresh.';
-      setCue('wait', 'Wait', 'let it go quiet first');
+      setCue('wait', cueWait(), 'let it go quiet first');
       sound('again');
     }
   }
@@ -250,7 +271,8 @@ function onFrame(f) {
   if (!ev) return;
   if (ev.type === 'armed') {
     if (cue.sub) say(...prompt(), 'go'); // drop the "let it go quiet" hint now that it has
-    setCue('go', 'Sing', round.kind === 'test' && round.tryNo === 1 ? 'blind — trust your ear' : '');
+    if (round.kind === 'interval') setCue('go', SOLFEGE[round.pair.to], 'sing it');
+    else setCue('go', 'Sing', round.kind === 'test' && round.tryNo === 1 ? 'blind — trust your ear' : '');
   } else if (ev.type === 'onset') {
     setState(S.CAPTURING);
     say('Hold it…', '', 'go');
@@ -258,7 +280,7 @@ function onFrame(f) {
     holdBar(true, holdFor());
   } else if (ev.type === 'short') {
     holdBar(false);
-    setCue('wait', 'Wait');
+    setCue('wait', cueWait());
     setState(S.LISTENING);
     const [title, hint] = prompt();
     say(title, ev.dur > 0.15 ? `Too short — hold the note for ${holdFor()} s.` : hint, 'go');
@@ -272,6 +294,7 @@ function onFrame(f) {
     if (round.kind === 'calibrate') setHome(ev);
     else if (round.kind === 'land') judgeLand(ev);
     else if (round.kind === 'focus') judgeFocus(ev);
+    else if (round.kind === 'interval') judgeInterval(ev);
     else judge(ev);
   }
 }
@@ -292,7 +315,7 @@ function verdictSound(res, lockedIn = false) {
 
 function unreadable() {
   sound('again');
-  setCue('wait', 'Wait');
+  setCue('wait', cueWait());
   setState(S.LISTENING);
   say(prompt()[0], "Couldn't read that cleanly — sing a clear, steady “ah”.", 'go');
 }
@@ -361,10 +384,13 @@ function finish(result, res) {
 
 function replay() {
   if (!round || !round.midi) return;
-  if (state === S.LISTENING || state === S.FINDING) playReference(false);
+  if (state === S.ASKING) playKey(true);
+  else if (state === S.LISTENING || state === S.FINDING) playReference(false);
   else if (state === S.BETWEEN) secondTry();
   else if (state === S.DONE) {
     seq++; // holds auto-advance while you compare
+    renderControls();
+    if (round.kind === 'interval') return void playPair();
     engine.playNote(round.midi, { dur: NOTE_DUR, vel: 0.85, timbre: round.timbre || settings.timbre });
   }
 }
@@ -503,20 +529,26 @@ function found() {
   after(1800, practiceRound);
 }
 
-// "Land it": one short note, judged on where it starts as much as where it settles.
-function judgeLand(ev) {
-  const res = evaluateAttempt(ev.frames, ev.t0, round.freq, settings);
-  if (!res.valid) return unreadable();
-  const d = describe(res, round.midi);
-  const tone = res.ok ? 'good' : res.verdict === 'flat' || res.verdict === 'sharp' ? 'bad' : 'warn';
-  const word = {
+/** A landing's colour in the panel: good, bad (wrong pitch) or warn (right pitch, poor onset). */
+const landTone = (res) => (res.ok ? 'good' : res.verdict === 'flat' || res.verdict === 'sharp' ? 'bad' : 'warn');
+/** …and its one word. */
+const landWord = (res) =>
+  ({
     hit: 'landed',
     flat: 'under',
     sharp: 'over',
     scoop: res.scoop && res.scoop.dir === 'down' ? 'slid down' : 'scooped up',
     unsteady: 'unsteady',
     octave: 'wrong octave',
-  }[res.verdict];
+  })[res.verdict];
+
+// "Land it": one short note, judged on where it starts as much as where it settles.
+function judgeLand(ev) {
+  const res = evaluateAttempt(ev.frames, ev.t0, round.freq, settings);
+  if (!res.valid) return unreadable();
+  const d = describe(res, round.midi);
+  const tone = landTone(res);
+  const word = landWord(res);
 
   const out = recordLand(practice, round.midi, res.ok, { low: settings.low, high: settings.high, need: settings.landStreak, today: today() });
   store.savePractice(practice);
@@ -631,15 +663,8 @@ function judgeFocus(ev) {
   const res = evaluateAttempt(ev.frames, ev.t0, round.freq, settings);
   if (!res.valid) return unreadable();
   const d = describe(res, round.midi);
-  const tone = res.ok ? 'good' : res.verdict === 'flat' || res.verdict === 'sharp' ? 'bad' : 'warn';
-  const word = {
-    hit: 'landed',
-    flat: 'under',
-    sharp: 'over',
-    scoop: res.scoop && res.scoop.dir === 'down' ? 'slid down' : 'scooped up',
-    unsteady: 'unsteady',
-    octave: 'wrong octave',
-  }[res.verdict];
+  const tone = landTone(res);
+  const word = landWord(res);
 
   const byNote = (focusStats[round.midi] ||= {});
   const st = (byNote[round.timbre] ||= { n: 0, clean: 0 });
@@ -825,6 +850,259 @@ function renderFocus() {
   $('focusBody').innerHTML = `${sum}<div class="table-wrap"><table><thead><tr><th>Sound · hardest first</th><th>Clean</th><th class="num">Reps</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
 }
 
+// ---------------------------------------------------------------- intervals
+
+/** The intervals being drilled, smallest first; never empty. */
+function ivSelected() {
+  const ids = INTERVALS.map((i) => i.id).filter((id) => (settings.ivSet || []).includes(id));
+  return ids.length ? ids : store.DEFAULTS.ivSet;
+}
+
+/** The answer buttons: the drilled intervals, or every interval when only one is drilled. */
+function ivChoices() {
+  const sel = ivSelected();
+  return sel.length > 1 ? sel : INTERVALS.map((i) => i.id).filter((id) => id !== 'P8' || sel.includes('P8'));
+}
+
+const aName = (id) => (id === 'P8' ? 'an octave' : id === 'TT' ? 'a tritone' : `a ${IV[id].name.toLowerCase()}`);
+
+/** This rep's key: a fixed one, or a random one that changes every rep or every 5. */
+function ivNextKey() {
+  if (/^\d+$/.test(String(settings.ivKey))) {
+    const tonic = Number(settings.ivKey);
+    const fresh = !ivKeyNow || ivKeyNow.tonic !== tonic;
+    ivKeyNow = { tonic, left: 0 };
+    return { tonic, fresh };
+  }
+  if (ivKeyNow && ivKeyNow.left > 0) {
+    ivKeyNow.left--;
+    return { tonic: ivKeyNow.tonic, fresh: false };
+  }
+  let tonic;
+  do tonic = Math.floor(Math.random() * 12);
+  while (ivKeyNow && tonic === ivKeyNow.tonic);
+  ivKeyNow = { tonic, left: (settings.ivKey === 'every1' ? 1 : 5) - 1 };
+  return { tonic, fresh: true };
+}
+
+/** One rep: set the key, show the pair, then (after you name it) play the first note. */
+function intervalRound() {
+  const pairs = intervalPairs(ivSelected(), settings.ivDir);
+  const k = ivNextKey();
+  const prev = round && round.pair ? round.pair.key : null;
+  let pair = null;
+  let place = null;
+  for (let i = 0; i < 30 && !place; i++) {
+    pair = pickPair(pairs, ivStats, prev);
+    place = placePair(pair, k.tonic, settings.low, settings.high);
+  }
+  if (!place) place = placePair(pair, k.tonic, 36, 84); // a range too narrow for this pair: sing it anyway
+  round = { kind: 'interval', pair, key: { tonic: k.tonic, scale: 'major' }, ref: place.midi1, midi: place.midi2, freq: midiToFreq(place.midi2), tryNo: 1, named: null, keyEnd: 0 };
+  lastTake = null;
+  scopeMode = 'idle';
+  holdBar(false);
+  lampSet('');
+  setState(S.PLAYING);
+  const end = playKey(k.fresh);
+  const where = k.fresh ? `New key: ${keyLabel(round.key)}.` : `Still in ${keyLabel(round.key)}.`;
+  if (settings.ivName) {
+    setState(S.ASKING);
+    setCue('ask', pair.label, `${keyLabel(round.key)} · name it`);
+    say(`${pair.label}: what interval?`, `${where} Tap the interval. Then you'll hear ${SOLFEGE[pair.from]} and sing ${SOLFEGE[pair.to]}.`);
+  } else {
+    setCue('ask', pair.label, `${keyLabel(round.key)} · hear the key`);
+    say(pair.label, `${where} You'll hear ${SOLFEGE[pair.from]}, then sing ${SOLFEGE[pair.to]}.`);
+    after((end - engine.now()) * 1000 + 350, () => playReference(false));
+  }
+}
+
+/** Set the key: a I–IV–V–I cadence when it's new, else just the tonic chord. Returns when it ends (context time). */
+function playKey(full) {
+  engine.stopAll();
+  const timbre = settings.timbre;
+  const t0 = engine.now() + 0.12;
+  let intro;
+  if (full) intro = keyContext(round.key, 'cadence');
+  else {
+    const t = 53 + pc(round.key.tonic - 53); // do somewhere in F3–E4, as in keyContext
+    intro = { events: [{ notes: [t - 12, t, t + 4, t + 7], at: 0, dur: 1 }], length: 1 };
+  }
+  for (const e of intro.events) for (const n of e.notes) engine.playNote(n, { at: t0 + e.at, dur: e.dur, vel: e.notes.length > 1 ? 0.32 : 0.6, timbre });
+  round.keyEnd = t0 + intro.length;
+  quietUntil(round.keyEnd);
+  return round.keyEnd;
+}
+
+/** The pair as a melody, first note then second. Returns when it ends (context time). */
+function playPair(vel = 0.85) {
+  engine.stopAll();
+  const timbre = settings.timbre;
+  const at = engine.now() + 0.1;
+  engine.playNote(round.ref, { at, dur: 0.9, vel, timbre });
+  const end = engine.playNote(round.midi, { at: at + 1, dur: NOTE_DUR, vel, timbre });
+  quietUntil(end);
+  return end;
+}
+
+function answerInterval(id) {
+  if (state !== S.ASKING || !round || round.kind !== 'interval') return;
+  const p = round.pair;
+  const right = id === p.iv;
+  round.named = id;
+  setState(S.PLAYING); // the mic stays shut until the first note has played
+  lampSet(right ? 'good' : 'bad', IV[p.iv].name);
+  $('lampSub').textContent = right ? p.label : `${p.label} · not ${IV[id].name.toLowerCase()}`;
+  if (right) sound('good');
+  say(right ? `Yes: ${aName(p.iv)}` : `No: it's ${aName(p.iv)}`, explain(p), right ? 'good' : 'bad');
+  // Let the key finish, and give a wrong answer time to sink in.
+  after(Math.max(right ? 1300 : 4500, (round.keyEnd - engine.now()) * 1000 + 300), () => playReference(false));
+}
+
+function judgeInterval(ev) {
+  const res = evaluateAttempt(ev.frames, ev.t0, round.freq, settings);
+  if (!res.valid) return unreadable();
+  const p = round.pair;
+  const d = describe(res, round.midi);
+  const tone = landTone(res);
+  const ok = recordRep(ivStats, p, round.named, res.ok);
+  store.saveIntervals(ivStats);
+  ivSession.n++;
+  if (ok) ivSession.ok++;
+  ivSession.streak = ok ? ivSession.streak + 1 : 0;
+
+  setState(S.DONE);
+  lampSet(tone, landWord(res));
+  $('lampSub').textContent = `${SOLFEGE[p.to]} · ${noteName(round.midi)}`;
+  verdictSound(res);
+  say(d.title, `${d.detail} ${SOLFEGE[p.to]} was ${noteName(round.midi)}, in ${keyLabel(round.key)}.`, tone === 'warn' ? 'ok' : tone);
+  renderScore();
+  const back = autoPlayBack(res.ok);
+  after(back ? back + 500 : res.ok ? 1000 : 1800, ivReveal);
+}
+
+/** After you sing: the pair again with its name, then a pass for you to sing the name on the two notes. */
+function ivReveal() {
+  const p = round.pair;
+  const iv = IV[p.iv];
+  const end = playPair();
+  lampSet('', iv.name);
+  $('lampSub').textContent = p.label;
+  say(`${p.label} is ${aName(p.iv)}`, explain(p));
+  let t = (end - engine.now()) * 1000;
+  if (settings.ivSpeak) {
+    after(t + 100, () => speak(iv.spoken));
+    t += 1500;
+  }
+  if (!settings.ivEcho) return after(t + 700, ivNext);
+  after(t + 300, () => {
+    // Sing the name on the notes: the first word on the first note, the last on the second.
+    const timbre = settings.timbre;
+    const n1 = engine.now() + 0.9;
+    const n2 = n1 + 1.4;
+    engine.playNote(round.ref, { at: n1, dur: 1.3, vel: 0.5, timbre });
+    const end2 = engine.playNote(round.midi, { at: n2, dur: 1.5, vel: 0.5, timbre });
+    quietUntil(end2);
+    say('Now sing the name', `“${iv.lyric[0]}” on ${SOLFEGE[p.from]}, “${iv.lyric[1]}” on ${SOLFEGE[p.to]}.`, 'go');
+    setCue('wait', iv.lyric.join(' '), 'sing along');
+    after((n1 - engine.now()) * 1000, () => setCue('go', iv.lyric[0], SOLFEGE[p.from]));
+    after((n2 - engine.now()) * 1000, () => setCue('go', iv.lyric[1], SOLFEGE[p.to]));
+    after((end2 - engine.now()) * 1000 + 400, ivNext);
+  });
+}
+
+function ivNext() {
+  const p = round.pair;
+  lampSet('', IV[p.iv].name);
+  $('lampSub').textContent = p.label;
+  if (settings.auto) after(600, intervalRound);
+  else say(`${p.label} is ${aName(p.iv)}`, `${explain(p)} Press Next for another.`);
+}
+
+/** The answer buttons under the panel; live only while a pair is waiting to be named. */
+function renderIvAnswers() {
+  const el = $('ivAnswers');
+  el.hidden = !settings.ivName;
+  if (!settings.ivName) return;
+  const r = round && round.kind === 'interval' ? round : null;
+  const asking = r && state === S.ASKING;
+  el.innerHTML = ivChoices()
+    .map((id, i) => {
+      const mark = r && r.named ? (id === r.pair.iv ? 'right' : id === r.named ? 'wrong' : '') : '';
+      return `<button type="button" class="iv-ans" data-iv="${id}" data-mark="${mark}"${asking ? '' : ' disabled'}><b>${IV[id].name}</b>${i < 9 ? `<kbd>${i + 1}</kbd>` : ''}</button>`;
+    })
+    .join('');
+}
+
+function setIvSet(ids) {
+  settings.ivSet = INTERVALS.map((i) => i.id).filter((id) => ids.includes(id));
+  store.saveSettings(settings);
+  renderIntervals();
+  renderIvAnswers();
+}
+
+function initIntervals() {
+  $('ivFamilies').innerHTML = FAMILIES.map((f) => `<button type="button" class="btn small" data-fam="${f.id}" aria-pressed="false">${f.label}</button>`).join('');
+  $('ivPick').innerHTML = INTERVALS.map((i) => `<button type="button" class="iv-chip" data-iv="${i.id}" aria-pressed="false">${i.name}</button>`).join('');
+  $('ivFamilies').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-fam]');
+    if (b) setIvSet(FAMILIES.find((f) => f.id === b.dataset.fam).ids);
+  });
+  $('ivPick').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-iv]');
+    if (!b) return;
+    const sel = ivSelected();
+    const id = b.dataset.iv;
+    if (!sel.includes(id)) setIvSet([...sel, id]);
+    else if (sel.length > 1) setIvSet(sel.filter((x) => x !== id)); // keep at least one
+  });
+  $('ivAnswers').addEventListener('click', (e) => {
+    const b = e.target.closest('button.iv-ans');
+    if (!b || b.disabled) return;
+    if (e.detail > 0) b.blur();
+    answerInterval(b.dataset.iv);
+  });
+  $('ivBy').addEventListener('change', renderIntervals);
+  onClick('btnResetIntervals', () => {
+    if (!Object.keys(ivStats).length || !confirm('Clear the interval log?')) return;
+    ivStats = {};
+    store.saveIntervals(ivStats);
+    renderScore();
+  });
+}
+
+function renderIntervals() {
+  const sel = ivSelected();
+  for (const b of $('ivFamilies').children) {
+    const f = FAMILIES.find((x) => x.id === b.dataset.fam);
+    b.setAttribute('aria-pressed', String(f.ids.length === sel.length && f.ids.every((id) => sel.includes(id))));
+  }
+  for (const b of $('ivPick').children) b.setAttribute('aria-pressed', String(sel.includes(b.dataset.iv)));
+
+  // Every pair being drilled, grouped by interval: the map you're learning.
+  const pairs = intervalPairs(sel, settings.ivDir);
+  $('ivPairs').innerHTML = `<p class="focus-sum">Drilling <b>${pairs.length}</b> solfège pairs${settings.ivDir === 'both' ? ', up and down' : settings.ivDir === 'down' ? ', going down' : ''}:</p>${sel
+    .map((id) => `<div class="iv-group"><b>${IV[id].name}</b><span>${pairs.filter((p) => p.iv === id).map((p) => p.label).join(' · ')}</span></div>`)
+    .join('')}`;
+
+  const by = $('ivBy').value;
+  const rows = intervalTable(ivStats, by);
+  if (!rows.length) {
+    $('ivLog').innerHTML = '<p class="empty">Nothing logged yet. The pairs you get wrong will rise to the top, with what you mistook them for.</p>';
+    return;
+  }
+  const bar = (ok, n) => {
+    if (!n) return '<span class="muted">–</span>';
+    const p = ok / n;
+    const color = p < 0.5 ? 'var(--bad)' : p < 0.8 ? 'var(--warn)' : 'var(--good)';
+    return `<span class="bar"><i style="--w:${Math.round(p * 100)}%;--c:${color}"></i><em>${ok}/${n}</em></span>`;
+  };
+  const row = (r) => {
+    const name = by === 'pair' ? `${r.id.replace(/([↑↓])/, ' $1 ')} <small>${IV[r.iv].name}</small>` : IV[r.id].name;
+    return `<tr><td class="name">${name}</td><td>${bar(r.nameOk, r.named)}</td><td>${bar(r.singOk, r.sung)}</td><td>${r.confused ? IV[r.confused].name : '–'}</td></tr>`;
+  };
+  $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>${by === 'pair' ? 'Pair' : 'Interval'}</th><th>Named</th><th>Sung clean</th><th>Mixed up with</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
+}
+
 // ---------------------------------------------------------------- analyzer
 
 /** Analyzer mode: no reference, no scoring, just your pitch against the nearest note. */
@@ -866,6 +1144,7 @@ function freeTick() {
 function setMode(next) {
   if (next === mode) return;
   if (next !== 'focus') pocketEnd();
+  if (window.speechSynthesis) speechSynthesis.cancel();
   mode = next;
   settings.mode = next;
   store.saveSettings(settings);
@@ -883,10 +1162,12 @@ function renderMode() {
   $('modeTest').setAttribute('aria-selected', String(mode === 'test'));
   $('modeFree').setAttribute('aria-selected', String(mode === 'free'));
   $('modeFocus').setAttribute('aria-selected', String(mode === 'focus'));
+  $('modeIntervals').setAttribute('aria-selected', String(mode === 'intervals'));
   renderControls();
   if (state === S.IDLE) {
     if (mode === 'practice') say('Find the note. Then land on it.', 'One note at a time, starting where your voice sits. The range widens as you nail each one.');
     else if (mode === 'focus') say(`Focus: ${noteName(focusMidi())}`, 'One note on repeat, a different instrument each time. Pick the note below, or tap any note under Practice → Your notes.');
+    else if (mode === 'intervals') say('Name it. Then sing it.', 'A solfège pair in a key, like re ↑ fa. Name the interval, hear the first note, sing the second, then sing the name on the two notes. Pick the intervals below.');
     else if (mode === 'free') say('Just the analyzer', 'No notes from the app and no scoring. Press Start, then play your own piano and sing — your pitch shows live against the nearest note.');
     else say('Hear a note. Sing it back.', 'Your first try is blind. Miss it, and the pitch analyzer switches on for a second try.');
   }
@@ -906,9 +1187,9 @@ function micError(err) {
 function renderControls() {
   document.body.dataset.state = state;
   const main = $('btnMain');
-  main.textContent = { idle: 'Start', playing: 'Playing…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: 'Next note', free: 'Listening…' }[state];
+  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: 'Next note', free: 'Listening…' }[state];
   main.disabled = ![S.IDLE, S.BETWEEN, S.DONE].includes(state);
-  $('btnReplay').disabled = !(round && round.midi && [S.LISTENING, S.FINDING, S.BETWEEN, S.DONE].includes(state));
+  $('btnReplay').disabled = !(round && round.midi && [S.ASKING, S.LISTENING, S.FINDING, S.BETWEEN, S.DONE].includes(state));
   $('btnSkip').disabled = state === S.IDLE || state === S.FREE;
   $('btnHear').disabled = !(lastTake && [S.DONE, S.BETWEEN].includes(state));
   $('btnStop').disabled = state === S.IDLE;
@@ -918,11 +1199,13 @@ function renderControls() {
   if (round && round.kind === 'test') badge = `Try ${round.tryNo} · ${round.tryNo === 1 ? 'blind' : 'analyzer'}`;
   else if (round && round.kind === 'calibrate') badge = 'Home note';
   else if (round && round.kind === 'focus') badge = `${noteName(round.midi)} · ${soundName(round.timbre)}`;
+  else if (round && round.kind === 'interval') badge = round.pair.label;
   else if (round) badge = `${noteName(round.midi)} · ${round.kind === 'find' ? 'find it' : round.cold ? 'cold check' : round.review ? 'review' : 'land it'}`;
   $('tryBadge').textContent = badge;
   const key = $('keyBadge');
   key.hidden = !(round && round.key);
   if (round && round.key) key.textContent = keyLabel(round.key);
+  if (mode === 'intervals') renderIvAnswers();
 }
 
 /** Test mode's middle panel: the blind-try cover, which also carries the WAIT / SING cue. */
@@ -996,6 +1279,10 @@ function renderScore() {
     $('chipA').textContent = focusSession.n ? pctText(focusSession.clean / focusSession.n) : '–';
     $('chipALabel').textContent = 'clean';
     $('chipB').textContent = focusSession.streak;
+  } else if (mode === 'intervals') {
+    $('chipA').textContent = ivSession.n ? pctText(ivSession.ok / ivSession.n) : '–';
+    $('chipALabel').textContent = 'all right';
+    $('chipB').textContent = ivSession.streak;
   } else {
     $('chipA').textContent = pctText(now.pct);
     $('chipALabel').textContent = 'first try';
@@ -1003,6 +1290,7 @@ function renderScore() {
   }
   renderPractice();
   renderFocus();
+  renderIntervals();
 
   const recs = statsScope === 'session' ? session : log;
   const s = statsScope === 'session' ? now : store.summarize(log);
@@ -1117,6 +1405,11 @@ const FIELDS = [
   ['setSpeakerFix', 'speakerFix'],
   ['setPocket', 'pocket'],
   ['setPocketMin', 'pocketMinutes'],
+  ['ivDir', 'ivDir'],
+  ['ivKey', 'ivKey'],
+  ['ivName', 'ivName'],
+  ['ivSpeak', 'ivSpeak'],
+  ['ivEcho', 'ivEcho'],
 ];
 
 function fillSelect(el, options) {
@@ -1152,6 +1445,7 @@ function initSettings() {
   fillSelect($('setPreset'), [...Object.entries(RANGES).map(([k, r]) => [k, r.label]), ['custom', 'Custom']]);
   fillSelect($('setKeyTonic'), [['random', 'Random'], ...NOTE_NAMES.map((n, i) => [i, n])]);
   fillSelect($('setTimbre'), SOUNDS.map((s) => [s.id, s.name]));
+  fillSelect($('ivKey'), [['every5', 'Random, new every 5 reps'], ['every1', 'Random, new every rep'], ...NOTE_NAMES.map((n, i) => [i, `${n} major`])]);
   if (!SOUNDS.some((s) => s.id === settings.timbre)) settings.timbre = 'piano';
 
   for (const [id, key] of FIELDS) {
@@ -1161,6 +1455,8 @@ function initSettings() {
       commit();
       if (key === 'brightPiano') engine.bright = settings.brightPiano;
       if (key === 'pocket' && !settings.pocket) pocketEnd();
+      if (key === 'ivKey') ivKeyNow = null; // a new key setting starts a new key
+      if (key === 'ivName') renderIvAnswers();
       if (key === 'timbre' && engine.running) engine.useTimbre(settings.timbre);
       if (key === 'speakerFix' && engine.running) {
         stop(); // the audio route is chosen when audio starts
@@ -1229,6 +1525,7 @@ onClick('modePractice', () => setMode('practice'));
 onClick('modeTest', () => setMode('test'));
 onClick('modeFree', () => setMode('free'));
 onClick('modeFocus', () => setMode('focus'));
+onClick('modeIntervals', () => setMode('intervals'));
 $('setVolume').addEventListener('input', (e) => {
   settings.volume = Number(e.target.value);
   $('volumeOut').textContent = String(settings.volume);
@@ -1271,7 +1568,10 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('pocket').hidden) return void ($('pocket').hidden = true);
   if (!$('pocket').hidden) return e.preventDefault(); // locked: no shortcuts
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('select, input, button, a')) return;
-  if (e.code === 'Space') {
+  if (state === S.ASKING && /^[1-9]$/.test(e.key)) {
+    const id = ivChoices()[Number(e.key) - 1];
+    if (id) answerInterval(id);
+  } else if (e.code === 'Space') {
     e.preventDefault();
     mainAction();
   } else if (e.key === 'r') replay();
@@ -1280,6 +1580,7 @@ addEventListener('keydown', (e) => {
 });
 
 initSettings();
+initIntervals();
 if (firstVisit) toggleSettings(true); // pick your range before the first note
 renderControls();
 renderMode();
