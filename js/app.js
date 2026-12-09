@@ -6,12 +6,15 @@
 // the set of notes widens as each one is mastered (see practice.js).
 // Intervals: a solfège pair in a key — name the interval, hear the first note,
 // sing the second, then hear the pair and its name (see intervals.js).
+// Zigzag: a short pattern that keeps changing direction, played fast; sing it
+// back, and the tempo follows your results (see zigzag.js).
 
 import { AudioEngine, IS_IOS, HAS_EARMASTER, SOUNDS, soundName } from './audio.js';
 import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
 import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
 import { INTERVALS, IV, FAMILIES, SOLFEGE, intervalPairs, explain, placePair, pickPair, recordRep, intervalTable } from './intervals.js';
+import { genPattern, segmentNotes, matchPattern, nextTempo, degName } from './zigzag.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
 import * as store from './store.js';
@@ -47,7 +50,7 @@ let lastFrame = null;
 let earlyVoice = 0;
 let statsScope = 'session';
 let meter = 0;
-let mode = ['test', 'focus', 'intervals', 'free'].includes(settings.mode) ? settings.mode : 'practice';
+let mode = ['test', 'focus', 'intervals', 'zigzag', 'free'].includes(settings.mode) ? settings.mode : 'practice';
 let focusStats = store.loadFocus();
 let focusQueue = []; // upcoming instruments, shuffled each cycle
 let focusSession = { n: 0, clean: 0, streak: 0 };
@@ -63,7 +66,10 @@ let soundUntil = 0;
 let lastTake = null; // your last sung note, in memory only: { samples, midi, timbre }
 let ivStats = store.loadIntervals();
 let ivSession = { n: 0, ok: 0, streak: 0 };
-let ivKeyNow = null; // the current key in intervals mode: { tonic, left } (reps left in it)
+const keyNow = { iv: null, zz: null }; // the current key in intervals / zigzag mode: { tonic, left } (reps left in it)
+let zzStats = store.loadZigzag();
+let zzSession = { n: 0, clean: 0, streak: 0 };
+let zzRun = 0; // clean patterns since the tempo last changed
 
 // ---------------------------------------------------------------- flow
 
@@ -112,6 +118,7 @@ function begin() {
   if (mode === 'free') return freeRun();
   if (mode === 'focus') return focusRound();
   if (mode === 'intervals') return intervalRound();
+  if (mode === 'zigzag') return zigzagRound();
   scopeMode = 'idle';
   if (practice) practiceRound();
   else calibrate();
@@ -123,7 +130,7 @@ function stop() {
   engine.stop();
   if (window.speechSynthesis) speechSynthesis.cancel();
   round = null;
-  ivKeyNow = null;
+  keyNow.iv = keyNow.zz = null;
   lastFrame = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -168,8 +175,11 @@ function playReference(withContext) {
   } else {
     const counted = settings.clicks && round.kind !== 'find';
     if (round.kind === 'interval') setCue('wait', round.pair.label, `this is ${SOLFEGE[round.pair.from]}`);
+    else if (round.kind === 'zigzag') setCue('wait', 'Listen', `${round.pattern.midis.length} notes · ♩ ${round.bpm}`);
     else setCue('wait', 'Wait', 'listen');
-    const lead = round.kind === 'interval'
+    const lead = round.kind === 'zigzag'
+      ? `${round.pattern.midis.length} notes at ♩ = ${round.bpm}. Then sing them back, at your own pace.`
+      : round.kind === 'interval'
       ? `Hear ${SOLFEGE[round.pair.to]} in your head${counted ? ' through the clicks' : ''}, then sing it.`
       : round.kind === 'focus'
       ? `${soundName(timbre)}. ${counted ? 'Hear it through the clicks, then land on it.' : 'Hear it in your head, then land on it.'}`
@@ -183,17 +193,21 @@ function playReference(withContext) {
   }
 
   // Intervals: the app plays the first note of the pair; you sing the second.
-  engine.playNote(round.kind === 'interval' ? round.ref : round.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre });
+  // Zigzag: the whole pattern.
+  if (round.kind === 'zigzag') round.plays++;
+  const refEnd = round.kind === 'zigzag'
+    ? playNotes(round.pattern.midis, at, round.bpm, timbre)
+    : engine.playNote(round.kind === 'interval' ? round.ref : round.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre });
   // Listening opens as the note releases (or after a silent gap, to train holding
   // the pitch in memory); the tracker itself waits for real silence.
-  const endMs = (at + NOTE_DUR - engine.now()) * 1000 + 60;
+  const endMs = (refEnd - engine.now()) * 1000 + 60;
   const gap = round.kind === 'find' ? 0 : settings.gap;
   if (gap > 0) after(endMs, () => say('Hold it in your head', `Stay silent for ${gap} s and keep the note alive in your mind. Then sing.`));
   if (settings.clicks && round.kind !== 'find') {
     // Count-in: steady clicks through the wait, and you come in on the beat after the last one.
     const beat = gap >= 4 ? 1 : 0.5;
     const clicks = Math.max(2, Math.round(gap / beat));
-    const first = at + NOTE_DUR + 0.1;
+    const first = refEnd + 0.1;
     for (let i = 0; i < clicks; i++) {
       engine.playClick(first + i * beat);
       after((first + i * beat - engine.now()) * 1000, () => setCue('wait', cueWait(), `${gap > 0 ? 'hold it in your head · ' : `sing${cueTo()} in `}${clicks - i}`));
@@ -211,6 +225,7 @@ function playReference(withContext) {
 
 function listen() {
   if (round.kind === 'find') return listenFind();
+  tracker.phrase = round.kind === 'zigzag';
   tracker.hold = holdFor();
   tracker.reset();
   earlyVoice = 0;
@@ -221,12 +236,15 @@ function listen() {
 
 /** The big word while you wait: WAIT, or in intervals mode the pair you're about to sing. */
 const cueWait = () => (round && round.kind === 'interval' ? round.pair.label : 'Wait');
+const zzLen = () => round.pattern.midis.length;
 const cueTo = () => (round && round.kind === 'interval' ? ` ${SOLFEGE[round.pair.to]}` : '');
 
-const holdFor = () => (round.kind === 'test' ? settings.hold : ['land', 'focus', 'interval'].includes(round.kind) ? LAND_HOLD : 1);
+const holdFor = () =>
+  round.kind === 'test' ? settings.hold : ['land', 'focus', 'interval'].includes(round.kind) ? LAND_HOLD : round.kind === 'zigzag' ? Math.min(15, 3 + 1.2 * zzLen()) : 1;
 
 function prompt() {
   if (round.kind === 'calibrate') return ['Sing any comfortable note', 'A relaxed “ah”, wherever your voice sits naturally. Hold it for a second — practice starts from there.'];
+  if (round.kind === 'zigzag') return ['Sing it back', `All ${zzLen()} notes, at your own pace — one clear note each, on any syllable. Stop when you're done.`];
   if (round.kind === 'interval') {
     const p = round.pair;
     return [`Sing ${SOLFEGE[p.to]}`, `A ${IV[p.iv].name.toLowerCase()} ${p.dir} from ${SOLFEGE[p.from]}. One short, clean note — no sliding.`];
@@ -272,9 +290,15 @@ function onFrame(f) {
   if (ev.type === 'armed') {
     if (cue.sub) say(...prompt(), 'go'); // drop the "let it go quiet" hint now that it has
     if (round.kind === 'interval') setCue('go', SOLFEGE[round.pair.to], 'sing it');
+    else if (round.kind === 'zigzag') setCue('go', 'Sing', `all ${zzLen()} notes`);
     else setCue('go', 'Sing', round.kind === 'test' && round.tryNo === 1 ? 'blind — trust your ear' : '');
   } else if (ev.type === 'onset') {
     setState(S.CAPTURING);
+    if (round.kind === 'zigzag') {
+      say('Singing…', 'Stop when you’ve sung the last note.', 'go');
+      setCue('go', 'Sing', `all ${zzLen()} notes · then stop`);
+      return;
+    }
     say('Hold it…', '', 'go');
     setCue('go', 'Hold');
     holdBar(true, holdFor());
@@ -283,18 +307,20 @@ function onFrame(f) {
     setCue('wait', cueWait());
     setState(S.LISTENING);
     const [title, hint] = prompt();
-    say(title, ev.dur > 0.15 ? `Too short — hold the note for ${holdFor()} s.` : hint, 'go');
+    say(title, ev.dur > 0.15 ? (round.kind === 'zigzag' ? 'Too short — sing the whole pattern, then stop.' : `Too short — hold the note for ${holdFor()} s.`) : hint, 'go');
     if (ev.dur > 0.15) sound('again');
   } else if (ev.type === 'done') {
     holdBar(false);
     if (ev.coverage < 0.75) return unreadable();
     // Keep the note you just sang (from just before its onset, so a scoop is audible).
-    const samples = round.kind === 'calibrate' ? null : engine.take(ev.t0 - 0.2, f.t + 0.03);
+    const samples = round.kind === 'calibrate' ? null : engine.take(ev.t0 - 0.2, round.kind === 'zigzag' ? f.t - tracker.phraseEnd + 0.15 : f.t + 0.03);
     lastTake = samples && { samples, midi: round.midi, timbre: round.timbre || settings.timbre };
+    if (lastTake && round.kind === 'zigzag') Object.assign(lastTake, { pattern: round.pattern.midis, bpm: round.bpm });
     if (round.kind === 'calibrate') setHome(ev);
     else if (round.kind === 'land') judgeLand(ev);
     else if (round.kind === 'focus') judgeFocus(ev);
     else if (round.kind === 'interval') judgeInterval(ev);
+    else if (round.kind === 'zigzag') judgeZigzag(ev);
     else judge(ev);
   }
 }
@@ -391,6 +417,7 @@ function replay() {
     seq++; // holds auto-advance while you compare
     renderControls();
     if (round.kind === 'interval') return void playPair();
+    if (round.kind === 'zigzag') return void zzPlay(round.bpm);
     engine.playNote(round.midi, { dur: NOTE_DUR, vel: 0.85, timbre: round.timbre || settings.timbre });
   }
 }
@@ -399,10 +426,25 @@ function replay() {
 function playBack() {
   if (!lastTake || !engine.running) return engine.running ? engine.now() : 0;
   engine.stopAll();
-  const end = engine.playTake(lastTake.samples, engine.now() + 0.1);
-  engine.playNote(lastTake.midi, { at: end + 0.35, dur: NOTE_DUR, vel: 0.85, timbre: lastTake.timbre });
-  quietUntil(end + 0.35 + NOTE_DUR);
-  return end + 0.35 + NOTE_DUR;
+  const end = playTarget(engine.playTake(lastTake.samples, engine.now() + 0.1) + 0.35);
+  quietUntil(end);
+  return end;
+}
+
+/** What you were aiming at, after your take: the note, or the whole zigzag pattern. Returns when it ends. */
+function playTarget(at) {
+  if (lastTake.pattern) return playNotes(lastTake.pattern, at, lastTake.bpm, lastTake.timbre);
+  return engine.playNote(lastTake.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre: lastTake.timbre });
+}
+
+/** A run of notes, one per beat at `bpm`, slightly detached. Returns when the last one ends. */
+function playNotes(midis, at, bpm, timbre = settings.timbre, vel = 0.8) {
+  const beat = 60 / bpm;
+  let end = at;
+  midis.forEach((m, i) => {
+    end = engine.playNote(m, { at: at + i * beat, dur: Math.max(0.07, beat * 0.88), vel, timbre });
+  });
+  return end;
 }
 
 /** Keep our own playback off the live pitch trace (context time). */
@@ -421,10 +463,9 @@ function hearMe() {
 function autoPlayBack(ok) {
   if (!lastTake || settings.playback === 'off' || (ok && settings.playback !== 'always')) return 0;
   const start = engine.now() + 0.6; // after the result sound
-  const end = engine.playTake(lastTake.samples, start);
-  engine.playNote(lastTake.midi, { at: end + 0.35, dur: NOTE_DUR, vel: 0.85, timbre: lastTake.timbre });
-  quietUntil(end + 0.35 + NOTE_DUR);
-  return (end + 0.35 + NOTE_DUR - engine.now()) * 1000;
+  const end = playTarget(engine.playTake(lastTake.samples, start) + 0.35);
+  quietUntil(end);
+  return (end - engine.now()) * 1000;
 }
 
 function mainAction() {
@@ -866,29 +907,30 @@ function ivChoices() {
 
 const aName = (id) => (id === 'P8' ? 'an octave' : id === 'TT' ? 'a tritone' : `a ${IV[id].name.toLowerCase()}`);
 
-/** This rep's key: a fixed one, or a random one that changes every rep or every 5. */
-function ivNextKey() {
-  if (/^\d+$/.test(String(settings.ivKey))) {
-    const tonic = Number(settings.ivKey);
-    const fresh = !ivKeyNow || ivKeyNow.tonic !== tonic;
-    ivKeyNow = { tonic, left: 0 };
-    return { tonic, fresh };
+/** The key for the next rep in intervals ('iv') or zigzag ('zz'): fixed, or random and changing every rep or every 5. */
+function nextKey(which) {
+  const setting = String(settings[`${which}Key`]);
+  const cur = keyNow[which];
+  if (/^\d+$/.test(setting)) {
+    const tonic = Number(setting);
+    keyNow[which] = { tonic, left: 0 };
+    return { tonic, fresh: !cur || cur.tonic !== tonic };
   }
-  if (ivKeyNow && ivKeyNow.left > 0) {
-    ivKeyNow.left--;
-    return { tonic: ivKeyNow.tonic, fresh: false };
+  if (cur && cur.left > 0) {
+    cur.left--;
+    return { tonic: cur.tonic, fresh: false };
   }
   let tonic;
   do tonic = Math.floor(Math.random() * 12);
-  while (ivKeyNow && tonic === ivKeyNow.tonic);
-  ivKeyNow = { tonic, left: (settings.ivKey === 'every1' ? 1 : 5) - 1 };
+  while (cur && tonic === cur.tonic);
+  keyNow[which] = { tonic, left: (setting === 'every1' ? 1 : 5) - 1 };
   return { tonic, fresh: true };
 }
 
 /** One rep: set the key, show the pair, then (after you name it) play the first note. */
 function intervalRound() {
   const pairs = intervalPairs(ivSelected(), settings.ivDir);
-  const k = ivNextKey();
+  const k = nextKey('iv');
   const prev = round && round.pair ? round.pair.key : null;
   let pair = null;
   let place = null;
@@ -1103,6 +1145,166 @@ function renderIntervals() {
   $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>${by === 'pair' ? 'Pair' : 'Interval'}</th><th>Named</th><th>Sung clean</th><th>Mixed up with</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
 }
 
+// ---------------------------------------------------------------- zigzag
+
+/** One rep: (a cadence when the key changes), the pattern at tempo, then you sing it back. */
+function zigzagRound() {
+  const k = nextKey('zz');
+  const pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
+  round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0 };
+  lastTake = null;
+  scopeMode = 'idle';
+  holdBar(false);
+  lampSet('');
+  zzView(null);
+  if (!k.fresh) return playReference(false);
+  setState(S.PLAYING);
+  const end = playKey(true);
+  say(`Key of ${keyLabel(round.key)}`, 'Hear the key. The pattern comes next.');
+  setCue('wait', 'Wait', 'hear the key');
+  after((end - engine.now()) * 1000 + 450, () => playReference(false));
+}
+
+/** A note's name in this key: its solfège if it's in the scale, else its letter name. */
+function zzName(midi) {
+  const m = Math.round(midi);
+  const i = [0, 2, 4, 5, 7, 9, 11].indexOf(pc(m - round.key.tonic));
+  return i >= 0 ? SOLFEGE[i] : noteName(m);
+}
+
+function judgeZigzag(ev) {
+  const p = round.pattern;
+  const n = p.midis.length;
+  const sung = segmentNotes(ev.frames);
+  if (!sung.length) return unreadable();
+  const r = matchPattern(p.midis, sung, { anyOctave: settings.anyOctave });
+  const clean = r.right === n && r.extra === 0;
+
+  // Tempo: the staircase moves only on patterns heard once (a replay makes it easier).
+  let tempoNote = '';
+  if (settings.zzAdapt) {
+    if (clean && round.plays > 1) tempoNote = ' You replayed it, so the tempo stays.';
+    else {
+      const next = nextTempo(settings.zzTempo, zzRun, clean);
+      zzRun = next.run;
+      if (next.tempo !== settings.zzTempo) tempoNote = ` Tempo ${next.tempo > settings.zzTempo ? 'up' : 'down'}: ♩ = ${next.tempo}.`;
+      settings.zzTempo = next.tempo;
+      store.saveSettings(settings);
+      syncSettings();
+    }
+  }
+  const best = clean && round.plays === 1 && round.bpm > (zzStats.best || 0);
+  if (best) zzStats.best = round.bpm;
+  zzStats.log.push({ ts: Date.now(), bpm: round.bpm, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra });
+  store.saveZigzag(zzStats);
+  zzSession.n++;
+  if (clean) zzSession.clean++;
+  zzSession.streak = clean ? zzSession.streak + 1 : 0;
+
+  const wrong = r.notes
+    .map((x, i) => (x.ok ? '' : x.sung === null ? `note ${i + 1} (${zzName(x.target)}) was missing` : `note ${i + 1}: you sang ${zzName(x.sung)}, it was ${zzName(x.target)}`))
+    .filter(Boolean);
+  const off = r.notes.filter((x) => x.ok).map((x) => Math.abs(x.cents));
+  const tuning = off.length ? ` Notes you got were ${Math.round(off.reduce((a, b) => a + b, 0) / off.length)}¢ off on average.` : '';
+  const extra = r.extra ? ` ${r.extra} extra note${r.extra > 1 ? 's' : ''}.` : '';
+
+  setState(S.DONE);
+  lampSet(clean ? 'good' : r.right >= n - 1 ? 'warn' : 'bad', clean ? (best ? 'new best' : 'clean') : `${r.right} of ${n}`);
+  $('lampSub').textContent = `♩ ${round.bpm}`;
+  zzView(p, r);
+  if (clean) sound(best ? 'great' : 'good');
+  else {
+    const miss = r.notes.find((x) => !x.ok && x.sung !== null);
+    if (miss) sound('off', { dir: miss.cents < 0 ? -1 : 1 });
+    else sound('again');
+  }
+  say(
+    clean ? `Clean at ♩ = ${round.bpm}` : `${r.right} of ${n} notes`,
+    `${clean ? `All ${n} notes right.` : `${wrong.join('; ')}.`.replace(/^./, (c) => c.toUpperCase())}${extra}${tuning}${tempoNote}`,
+    clean ? 'good' : r.right >= n - 1 ? 'ok' : 'bad',
+  );
+  renderScore();
+
+  // After a miss: your take (per the playback setting), then the pattern slowly with the dot following along.
+  let t = engine.now() + 0.6;
+  if (lastTake && (settings.playback === 'always' || (!clean && settings.playback === 'miss'))) t = engine.playTake(lastTake.samples, t) + 0.4;
+  if (!clean) t = zzPlay(Math.min(round.bpm, Math.max(70, round.bpm * 0.5)), t) + 0.3;
+  quietUntil(t);
+  if (settings.auto) after((t - engine.now()) * 1000 + (clean ? 900 : 1500), zigzagRound);
+}
+
+/** The pattern at `bpm`, with the contour's dot following each note. Returns when it ends (context time). */
+function zzPlay(bpm, at = engine.now() + 0.1) {
+  const midis = round.pattern.midis;
+  const beat = 60 / bpm;
+  const end = playNotes(midis, at, bpm);
+  midis.forEach((_, i) => after((at + i * beat - engine.now()) * 1000, () => zzHighlight(i)));
+  after((end - engine.now()) * 1000, () => zzHighlight(-1));
+  quietUntil(end);
+  return end;
+}
+
+function zzHighlight(i) {
+  for (const g of $('zzView').querySelectorAll('[data-i]')) g.classList.toggle('now', Number(g.dataset.i) === i);
+}
+
+/** The pattern's contour in the panel: the target line, where you sang each note, and the syllables. */
+function zzView(p, r = null) {
+  const el = $('zzView');
+  if (!p) {
+    el.innerHTML = '';
+    return;
+  }
+  const n = p.midis.length;
+  const W = 600;
+  const H = 150;
+  const pad = 30;
+  const sung = r ? r.notes.map((x) => x.sung).filter((m) => m !== null) : [];
+  let lo = Math.min(...p.midis) - 1;
+  let hi = Math.max(...p.midis) + 1;
+  lo = Math.max(lo - 3, Math.min(lo, ...sung.map(Math.floor)));
+  hi = Math.min(hi + 3, Math.max(hi, ...sung.map(Math.ceil)));
+  const x = (i) => (n === 1 ? W / 2 : pad + (i * (W - 2 * pad)) / (n - 1));
+  const y = (m) => 12 + ((hi - Math.max(lo, Math.min(hi, m))) / (hi - lo)) * (H - 44);
+  const line = p.midis.map((m, i) => `${x(i)},${y(m)}`).join(' ');
+  const notes = p.midis
+    .map((m, i) => {
+      const res = r && r.notes[i];
+      let mark = '';
+      if (res && res.sung !== null) {
+        const c = res.ok ? 'var(--good)' : 'var(--bad)';
+        mark = `${res.ok ? '' : `<line x1="${x(i)}" y1="${y(m)}" x2="${x(i)}" y2="${y(res.sung)}" stroke="${c}" stroke-dasharray="4 4" stroke-width="2"/>`}<circle cx="${x(i)}" cy="${y(res.sung)}" r="7" fill="${c}"/>`;
+      } else if (res) mark = `<text x="${x(i)}" y="${y(m) + 6}" class="zz-x">×</text>`;
+      return `<g data-i="${i}"><circle class="zz-t" cx="${x(i)}" cy="${y(m)}" r="11"/>${mark}<text x="${x(i)}" y="${H - 6}" class="zz-name">${degName(p.degs[i])}</text></g>`;
+    })
+    .join('');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="The pattern's shape: ${p.degs.map(degName).join(', ')}"><polyline points="${line}" class="zz-line"/>${notes}</svg>`;
+}
+
+function renderZigzag() {
+  const out = $('zzTempoOut');
+  out.textContent = `♩ ${settings.zzTempo} · ${(settings.zzTempo / 60).toFixed(1)}/s`;
+  const recent = zzStats.log.slice(-20).reverse();
+  $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean · run <b>${zzSession.streak}</b>`;
+  if (!recent.length) {
+    $('zzLog').innerHTML = '<p class="empty">Press Start. Each pattern plays once at the tempo above; sing it back at your own pace. The ones you miss show here with the wrong notes marked.</p>';
+    return;
+  }
+  const row = (e) => {
+    const time = new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const notes = e.degs
+      .map((d, i) => {
+        const arrow = i ? `<i>${d > e.degs[i - 1] ? '↗' : '↘'}</i>` : '';
+        return `${arrow}<span class="${e.ok[i] ? '' : 'bad'}">${degName(d)}</span>`;
+      })
+      .join('');
+    const right = e.ok.filter(Boolean).length;
+    const clean = right === e.ok.length && !e.extra;
+    return `<div class="zz-row"><span class="r ${clean ? 'first' : 'miss'}">${right}/${e.ok.length}</span><span class="n">♩ ${e.bpm}</span><span class="zz-notes">${notes}</span><span class="t">${time}</span></div>`;
+  };
+  $('zzLog').innerHTML = `<div class="hist">${recent.map(row).join('')}</div>`;
+}
+
 // ---------------------------------------------------------------- analyzer
 
 /** Analyzer mode: no reference, no scoring, just your pitch against the nearest note. */
@@ -1145,6 +1347,7 @@ function setMode(next) {
   if (next === mode) return;
   if (next !== 'focus') pocketEnd();
   if (window.speechSynthesis) speechSynthesis.cancel();
+  zzView(null);
   mode = next;
   settings.mode = next;
   store.saveSettings(settings);
@@ -1163,10 +1366,12 @@ function renderMode() {
   $('modeFree').setAttribute('aria-selected', String(mode === 'free'));
   $('modeFocus').setAttribute('aria-selected', String(mode === 'focus'));
   $('modeIntervals').setAttribute('aria-selected', String(mode === 'intervals'));
+  $('modeZigzag').setAttribute('aria-selected', String(mode === 'zigzag'));
   renderControls();
   if (state === S.IDLE) {
     if (mode === 'practice') say('Find the note. Then land on it.', 'One note at a time, starting where your voice sits. The range widens as you nail each one.');
     else if (mode === 'focus') say(`Focus: ${noteName(focusMidi())}`, 'One note on repeat, a different instrument each time. Pick the note below, or tap any note under Practice → Your notes.');
+    else if (mode === 'zigzag') say('Hear the zigzag. Sing it back.', 'Short patterns that keep changing direction, played fast. Sing each one back at your own pace; the tempo rises as you get them right.');
     else if (mode === 'intervals') say('Name it. Then sing it.', 'A solfège pair in a key, like re ↑ fa. Name the interval, hear the first note, sing the second, then sing the name on the two notes. Pick the intervals below.');
     else if (mode === 'free') say('Just the analyzer', 'No notes from the app and no scoring. Press Start, then play your own piano and sing — your pitch shows live against the nearest note.');
     else say('Hear a note. Sing it back.', 'Your first try is blind. Miss it, and the pitch analyzer switches on for a second try.');
@@ -1187,7 +1392,7 @@ function micError(err) {
 function renderControls() {
   document.body.dataset.state = state;
   const main = $('btnMain');
-  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: 'Next note', free: 'Listening…' }[state];
+  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: { intervals: 'Next pair', zigzag: 'Next pattern' }[mode] || 'Next note', free: 'Listening…' }[state];
   main.disabled = ![S.IDLE, S.BETWEEN, S.DONE].includes(state);
   $('btnReplay').disabled = !(round && round.midi && [S.ASKING, S.LISTENING, S.FINDING, S.BETWEEN, S.DONE].includes(state));
   $('btnSkip').disabled = state === S.IDLE || state === S.FREE;
@@ -1200,6 +1405,7 @@ function renderControls() {
   else if (round && round.kind === 'calibrate') badge = 'Home note';
   else if (round && round.kind === 'focus') badge = `${noteName(round.midi)} · ${soundName(round.timbre)}`;
   else if (round && round.kind === 'interval') badge = round.pair.label;
+  else if (round && round.kind === 'zigzag') badge = `${round.pattern.midis.length} notes · ♩ ${round.bpm}`;
   else if (round) badge = `${noteName(round.midi)} · ${round.kind === 'find' ? 'find it' : round.cold ? 'cold check' : round.review ? 'review' : 'land it'}`;
   $('tryBadge').textContent = badge;
   const key = $('keyBadge');
@@ -1279,6 +1485,10 @@ function renderScore() {
     $('chipA').textContent = focusSession.n ? pctText(focusSession.clean / focusSession.n) : '–';
     $('chipALabel').textContent = 'clean';
     $('chipB').textContent = focusSession.streak;
+  } else if (mode === 'zigzag') {
+    $('chipA').textContent = zzSession.n ? pctText(zzSession.clean / zzSession.n) : '–';
+    $('chipALabel').textContent = 'clean';
+    $('chipB').textContent = zzSession.streak;
   } else if (mode === 'intervals') {
     $('chipA').textContent = ivSession.n ? pctText(ivSession.ok / ivSession.n) : '–';
     $('chipALabel').textContent = 'all right';
@@ -1291,6 +1501,7 @@ function renderScore() {
   renderPractice();
   renderFocus();
   renderIntervals();
+  renderZigzag();
 
   const recs = statsScope === 'session' ? session : log;
   const s = statsScope === 'session' ? now : store.summarize(log);
@@ -1410,6 +1621,12 @@ const FIELDS = [
   ['ivName', 'ivName'],
   ['ivSpeak', 'ivSpeak'],
   ['ivEcho', 'ivEcho'],
+  ['zzLen', 'zzLen'],
+  ['zzLeap', 'zzLeap'],
+  ['zzTurns', 'zzTurns'],
+  ['zzKey', 'zzKey'],
+  ['zzTempo', 'zzTempo'],
+  ['zzAdapt', 'zzAdapt'],
 ];
 
 function fillSelect(el, options) {
@@ -1445,7 +1662,9 @@ function initSettings() {
   fillSelect($('setPreset'), [...Object.entries(RANGES).map(([k, r]) => [k, r.label]), ['custom', 'Custom']]);
   fillSelect($('setKeyTonic'), [['random', 'Random'], ...NOTE_NAMES.map((n, i) => [i, n])]);
   fillSelect($('setTimbre'), SOUNDS.map((s) => [s.id, s.name]));
-  fillSelect($('ivKey'), [['every5', 'Random, new every 5 reps'], ['every1', 'Random, new every rep'], ...NOTE_NAMES.map((n, i) => [i, `${n} major`])]);
+  const keys = [['every5', 'Random, new every 5 reps'], ['every1', 'Random, new every rep'], ...NOTE_NAMES.map((n, i) => [i, `${n} major`])];
+  fillSelect($('ivKey'), keys);
+  fillSelect($('zzKey'), keys);
   if (!SOUNDS.some((s) => s.id === settings.timbre)) settings.timbre = 'piano';
 
   for (const [id, key] of FIELDS) {
@@ -1455,7 +1674,9 @@ function initSettings() {
       commit();
       if (key === 'brightPiano') engine.bright = settings.brightPiano;
       if (key === 'pocket' && !settings.pocket) pocketEnd();
-      if (key === 'ivKey') ivKeyNow = null; // a new key setting starts a new key
+      if (key === 'ivKey') keyNow.iv = null; // a new key setting starts a new key
+      if (key === 'zzKey') keyNow.zz = null;
+      if (key === 'zzTempo') zzRun = 0; // a tempo you set starts a fresh count
       if (key === 'ivName') renderIvAnswers();
       if (key === 'timbre' && engine.running) engine.useTimbre(settings.timbre);
       if (key === 'speakerFix' && engine.running) {
@@ -1526,6 +1747,16 @@ onClick('modeTest', () => setMode('test'));
 onClick('modeFree', () => setMode('free'));
 onClick('modeFocus', () => setMode('focus'));
 onClick('modeIntervals', () => setMode('intervals'));
+onClick('modeZigzag', () => setMode('zigzag'));
+$('zzTempo').addEventListener('input', (e) => {
+  $('zzTempoOut').textContent = `♩ ${e.target.value} · ${(Number(e.target.value) / 60).toFixed(1)}/s`;
+});
+onClick('btnResetZigzag', () => {
+  if (!zzStats.log.length || !confirm('Clear the zigzag log and your fastest tempo?')) return;
+  zzStats = { best: 0, log: [] };
+  store.saveZigzag(zzStats);
+  renderScore();
+});
 $('setVolume').addEventListener('input', (e) => {
   settings.volume = Number(e.target.value);
   $('volumeOut').textContent = String(settings.volume);

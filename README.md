@@ -23,6 +23,19 @@ Pairs you get wrong come up more often. The log ranks intervals, or individual s
 
 The rule is spelled out under **The rule**. The major scale's only half steps are mi–fa and ti–do. Count the syllables to get the interval's number, and each half step between the two notes makes it a semitone smaller.
 
+## Zigzag mode
+
+For hearing fast passages that keep changing direction, like Hanon. When notes leap up and down quickly, the ear tends to split them into two lines, a high one and a low one (auditory stream segregation). You lose how they connect, while a run that keeps going one way stays a single line.
+
+1. **Hear it fast.** A short pattern (3–8 notes) from the major scale, changing direction at every note (or every 1–3 notes), with moves from steps up to 5ths. A cadence plays first whenever the key changes.
+2. **Sing it back** at your own pace, one clear note each, on any syllable. Detached or legato both work. Stop when you're done.
+3. **See it.** The panel draws the pattern's shape with its syllables and where you sang each note: green right, red wrong, × missing. The status names the wrong ones ("note 3: you sang sol, it was fa").
+4. **After a miss** you hear your take (per the playback setting), then the pattern at half speed with a dot following each note.
+
+**Tempo** counts every note as a beat, from ♩ 40 to 480. Hanon in 16ths at ♩ = 100 is ♩ = 400 here. With "Speed up as I get them right" on, two clean patterns in a row make it 8% faster and a miss makes it 10% slower, so it settles where you get about seven in ten. Replaying a pattern before you sing holds the tempo. The card shows your fastest clean tempo and the recent patterns with the wrong notes marked.
+
+How the sung phrase is read (`js/zigzag.js`): the voiced frames are split at gaps, then wherever the pitch trend leaves the current note by more than half a semitone. The trend is a 150 ms centred average, about one vibrato cycle, so vibrato cancels out while a step comes through whole. Fragments shorter than 80 ms (slides, scoops) are dropped. The notes are then lined up with the pattern by edit distance, so one missing or extra note doesn't shift the rest. A note counts as right within ±50¢. On 500 random synthetic phrases with vibrato from 4.5–7 Hz, slides and drift, 498 were read exactly.
+
 ## Analyzer mode
 
 No notes from the app and no scoring: press Start and your pitch scrolls live on a note-name scale that follows your voice, coloured by how close you are to the nearest note (green inside the in-tune window). Use it with your own piano: play a note, sing it, and compare the two lines.

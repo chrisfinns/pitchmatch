@@ -27,6 +27,7 @@
       <button id="modeTest" role="tab" aria-selected="false">Test</button>
       <button id="modeFocus" role="tab" aria-selected="false">Focus</button>
       <button id="modeIntervals" role="tab" aria-selected="false">Intervals</button>
+      <button id="modeZigzag" role="tab" aria-selected="false">Zigzag</button>
       <button id="modeFree" role="tab" aria-selected="false">Analyzer</button>
     </div>
     <div class="stage-top">
@@ -40,7 +41,7 @@
     <p id="detail" class="detail">Your first try is blind. Miss it, and the pitch analyzer switches on for a second try.</p>
     <div class="hold"><i id="holdBar"></i></div>
 
-    <div id="lamp" class="lamp" data-modes="practice focus intervals" data-tone="" data-cue=""><b id="lampText"></b><small id="lampSub"></small></div>
+    <div id="lamp" class="lamp" data-modes="practice focus intervals zigzag" data-tone="" data-cue=""><b id="lampText"></b><div id="zzView" class="zz-view"></div><small id="lampSub"></small></div>
     <div id="ivAnswers" class="iv-answers" data-modes="intervals" role="group" aria-label="Name the interval"></div>
 
     <div class="scope-wrap" data-modes="test free">
@@ -229,6 +230,55 @@
     </div>
     <div id="ivLog"></div>
     <p class="iv-reset"><button id="btnResetIntervals" class="btn ghost small" type="button">Reset interval log</button></p>
+  </section>
+
+  <section class="card" data-modes="zigzag" aria-label="Zigzag">
+    <div class="card-head">
+      <h2>Zigzag patterns</h2>
+    </div>
+    <div class="grid zz-controls">
+      <label>Notes
+        <select id="zzLen">
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="8">8</option>
+        </select>
+      </label>
+      <label>Moves
+        <select id="zzLeap">
+          <option value="1">Steps (2nds)</option>
+          <option value="2">Steps and 3rds</option>
+          <option value="3">Up to 4ths</option>
+          <option value="4">Up to 5ths</option>
+        </select>
+      </label>
+      <label>Direction changes
+        <select id="zzTurns">
+          <option value="every">Every note</option>
+          <option value="mixed">Every 1–3 notes</option>
+        </select>
+      </label>
+      <label>Key <select id="zzKey"></select></label>
+      <label class="zz-tempo">Tempo (each note is a beat) <span class="range"><input type="range" id="zzTempo" min="40" max="480" step="1"><output id="zzTempoOut"></output></span></label>
+      <label class="check"><input type="checkbox" id="zzAdapt"> <span>Speed up as I get them right</span></label>
+    </div>
+    <p class="focus-sum" id="zzSum"></p>
+    <details class="iv-rule">
+      <summary>Why fast zigzags are hard</summary>
+      <p>When notes jump up and down quickly, the ear tends to split them into two lines, a high one and a low one (<b>auditory stream segregation</b>). You lose how the notes connect. The faster the notes and the wider the leaps, the stronger the split. A run that keeps going one way stays a single line, which is why those feel easy.</p>
+      <p>At speed the ear also keeps the up/down <b>shape</b> before the exact pitches. This drill trains both: hear the pattern fast, sing it back at your own pace. Two clean patterns in a row speed it up 8%; a miss slows it 10%, so it settles where you get about seven in ten. Replaying a pattern before you sing holds the tempo.</p>
+      <p>Hanon in 16ths at ♩ = 100 is 400 notes a minute: ♩ = 400 here.</p>
+    </details>
+  </section>
+
+  <section class="card" data-modes="zigzag" aria-label="Recent patterns">
+    <div class="card-head">
+      <h2>Recent patterns</h2>
+      <button id="btnResetZigzag" class="btn ghost small" type="button">Reset</button>
+    </div>
+    <div id="zzLog"></div>
   </section>
 
   <section class="card" data-modes="practice" aria-label="Practice progress">

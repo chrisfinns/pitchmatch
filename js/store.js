@@ -7,10 +7,11 @@ const KEY_LOG = 'pitchmatch.log.v1';
 const KEY_PRACTICE = 'pitchmatch.practice.v1';
 const KEY_FOCUS = 'pitchmatch.focus.v1';
 const KEY_INTERVALS = 'pitchmatch.intervals.v1';
+const KEY_ZIGZAG = 'pitchmatch.zigzag.v1';
 const MAX_LOG = 3000;
 
 export const DEFAULTS = {
-  mode: 'practice', // practice | test | focus | intervals | free (analyzer only)
+  mode: 'practice', // practice | test | focus | intervals | zigzag | free (analyzer only)
   focusNote: null, // focus mode's note (MIDI); null = start from the practice home note
   focusRotate: true, // focus mode: a different instrument every rep
   pocket: false, // focus mode, hands-free: screen awake and locked, note changes on a timer
@@ -21,6 +22,12 @@ export const DEFAULTS = {
   ivName: true, // name the interval before singing it
   ivSpeak: true, // say the interval's name after each rep
   ivEcho: true, // then play the two notes again, for you to sing the name on them
+  zzLen: 4, // zigzag: notes per pattern
+  zzLeap: 2, // largest move in scale steps: 1 = 2nds, 2 = 3rds, 3 = 4ths, 4 = 5ths
+  zzTurns: 'every', // change direction at every note, or 'mixed' (every 1–3 notes)
+  zzKey: 'every5', // as ivKey
+  zzTempo: 90, // every note is a beat; Hanon in 16ths at ♩ = 100 is 400 here
+  zzAdapt: true, // the tempo follows your results (zigzag.js nextTempo)
   rangePreset: 'baritone',
   low: 43,
   high: 64,
@@ -83,6 +90,12 @@ export function loadIntervals() {
   return f && typeof f === 'object' && !Array.isArray(f) ? f : {};
 }
 export const saveIntervals = (f) => write(KEY_INTERVALS, f);
+/** Zigzag results: { best: fastest clean tempo, log: [{ ts, bpm, tonic, degs, ok: [bool per note], extra }] } */
+export function loadZigzag() {
+  const z = read(KEY_ZIGZAG);
+  return z && Array.isArray(z.log) ? z : { best: 0, log: [] };
+}
+export const saveZigzag = (z) => write(KEY_ZIGZAG, { ...z, log: z.log.slice(-300) });
 
 /**
  * A record: { ts, midi, key: {tonic, scale}|null, degree, result: first|second|miss,

@@ -10,6 +10,8 @@ export class NoteTracker {
     this.armSilence = 0.1; // quiet needed before a note may start
     this.onsetFrames = 3; // consecutive voiced frames that make an onset
     this.maxGap = 0.12; // dropout that ends a note
+    this.phrase = false; // capture several notes: runs until `phraseEnd` s of silence (or `hold` s in all)
+    this.phraseEnd = 0.9;
     this.noise = Infinity;
     Object.assign(this, opts);
     this.reset();
@@ -67,6 +69,13 @@ export class NoteTracker {
     if (voiced) {
       this.frames.push({ t: f.t, freq: f.freq });
       this.lastVoiced = f.t;
+    }
+    if (this.phrase) {
+      if (f.t - this.lastVoiced < this.phraseEnd && f.t - this.t0 < this.hold) return null;
+      const dur = this.lastVoiced - this.t0;
+      const ev = dur < 0.25 ? { type: 'short', dur } : { type: 'done', t0: this.t0, frames: this.frames, coverage: 1 };
+      this.reset();
+      return ev;
     }
     if (f.t - this.t0 >= this.hold) {
       const ev = { type: 'done', t0: this.t0, frames: this.frames, coverage: this.frames.length / this.total };

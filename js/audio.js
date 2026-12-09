@@ -86,7 +86,7 @@ function envelope(g, at, dur, level, hold) {
 }
 const WINDOW = 2048;
 const HOP = 512;
-const RING_SECONDS = 6; // how much mic audio is kept, in memory only, for playback
+const RING_SECONDS = 16; // how much mic audio is kept, in memory only, for playback (a sung-back zigzag can be long)
 
 /** iPhone / iPad (every browser there is WebKit). */
 export const IS_IOS =
