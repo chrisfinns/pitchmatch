@@ -15,7 +15,7 @@ import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
 import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
 import { INTERVALS, IV, FAMILIES, SOLFEGE, MEMORIZED, intervalPairs, walk, placePair, pickPair, recordRep, pairTable, memorized, nearestSyllable } from './intervals.js';
-import { genPattern, segmentNotes, matchPattern, nextTempo, degName, rollLayout } from './zigzag.js';
+import { genPattern, segmentNotes, matchPattern, nextTempo, degName, rollLayout, sungTempo, ladder, masteryNext, MASTER_SPEED } from './zigzag.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
 import * as store from './store.js';
@@ -69,7 +69,7 @@ let ivStats = store.loadIntervals();
 let ivSession = { n: 0, ok: 0, streak: 0 };
 const keyNow = { iv: null, zz: null }; // the current key in intervals / zigzag mode: { tonic, left } (reps left in it)
 let zzStats = store.loadZigzag();
-let zzSession = { n: 0, clean: 0, streak: 0 };
+let zzSession = { n: 0, clean: 0, streak: 0, mastered: 0 };
 let zzRun = 0; // clean patterns since the tempo last changed
 
 // ---------------------------------------------------------------- flow
@@ -208,17 +208,21 @@ function playReference(withContext) {
   const endMs = (refEnd - engine.now()) * 1000 + 60;
   const gap = round.kind === 'find' ? 0 : settings.gap;
   if (gap > 0) after(endMs, () => say('Hold it in your head', `Stay silent for ${gap} s and keep the note alive in your mind. Then sing.`));
-  if (settings.clicks && round.kind !== 'find') {
+  // Zigzag: the count-in carries on the pattern's own pulse (four clicks), so you
+  // sing back at its speed. It is always on in master mode, where speed is scored.
+  const zzBeat = round.kind === 'zigzag' && (settings.clicks || round.master) ? 60 / round.bpm : 0;
+  if ((settings.clicks || zzBeat) && round.kind !== 'find') {
     // Count-in: steady clicks through the wait, and you come in on the beat after the last one.
-    const beat = gap >= 4 ? 1 : 0.5;
-    const clicks = Math.max(2, Math.round(gap / beat));
-    const first = refEnd + 0.1;
+    const beat = zzBeat || (gap >= 4 ? 1 : 0.5);
+    const clicks = zzBeat ? 4 : Math.max(2, Math.round(gap / beat));
+    const first = zzBeat ? refEnd - Math.max(0.07, beat * 0.88) + beat : refEnd + 0.1; // zigzag: the next beat after the last note
     for (let i = 0; i < clicks; i++) {
       engine.playClick(first + i * beat);
       after((first + i * beat - engine.now()) * 1000, () => setCue('wait', cueWait(), `${gap > 0 ? 'hold it in your head · ' : `sing${cueTo()} in `}${clicks - i}`));
     }
     // Open the mic just after the last click, so it has heard silence before the beat you enter on.
-    after((first + (clicks - 1) * beat - engine.now()) * 1000 + 80, listen);
+    // At a fast zigzag that beat is close: open right on the last click (a click never reads as a note).
+    after((first + (clicks - 1) * beat - engine.now()) * 1000 + (zzBeat ? 0 : 80), listen);
   } else {
     for (let k = gap; k >= 1; k--) after(endMs + (gap - k) * 1000, () => setCue('wait', cueWait(), `hold it in your head · ${k}`));
     // With no gap, let the piano's release (-30 dB after ~0.5 s) die down first,
@@ -231,6 +235,7 @@ function playReference(withContext) {
 function listen() {
   if (round.kind === 'find') return listenFind();
   tracker.phrase = round.kind === 'zigzag' || round.kind === 'interval'; // several notes, until you stop
+  tracker.armSilence = round.kind === 'zigzag' ? 0.05 : 0.1; // a fast count-in leaves little silence before you come in
   tracker.hold = holdFor();
   tracker.reset();
   earlyVoice = 0;
@@ -1201,6 +1206,9 @@ function zigzagRound() {
   const k = nextKey('zz');
   const pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
   round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0, attempt: 1, solved: false };
+  // Master mode: this pattern stays, climbing from the start tempo, until it's clean and at speed at the goal.
+  if (settings.zzMaster) round.master = { tempo: Math.min(settings.zzTempo, settings.zzGoal), start: Math.min(settings.zzTempo, settings.zzGoal), goal: settings.zzGoal, fails: 0 };
+  if (round.master) round.bpm = round.master.tempo;
   lastTake = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -1224,16 +1232,30 @@ function zzName(midi) {
 function judgeZigzag(ev) {
   const p = round.pattern;
   const n = p.midis.length;
-  const sung = segmentNotes(ev.frames);
+  const sung = segmentNotes(ev.frames, { expect: n }); // told how many notes, it keeps up with fast singing
   if (!sung.length) return unreadable();
   const r = matchPattern(p.midis, sung, { anyOctave: settings.anyOctave });
   const clean = r.right === n && r.extra === 0;
-
-  // Tempo: only a pattern's first try moves the staircase, and a clean one only
-  // if it was heard once (a replay makes it easier). Retries never move it.
-  let tempoNote = '';
+  const sangAt = sungTempo(sung);
+  const m = round.master;
+  // In master mode you must also sing at the step's speed (85% of it or faster).
+  const fastEnough = !m || (sangAt !== null && sangAt >= MASTER_SPEED * round.bpm);
+  const passed = clean && fastEnough;
   const first = round.attempt === 1;
-  if (settings.zzAdapt && first) {
+
+  let tempoNote = '';
+  let mastered = false;
+  let nextBpm = round.bpm;
+  if (m) {
+    const nm = masteryNext(m, passed);
+    mastered = nm.mastered;
+    nextBpm = nm.tempo;
+    round.master = nm;
+    if (passed && !mastered) tempoNote = ` Next: ♩ ${nextBpm}, same pattern.`;
+    else if (!passed && nextBpm < round.bpm) tempoNote = ` Back a step: ♩ ${nextBpm}.`;
+  } else if (settings.zzAdapt && first) {
+    // Tempo: only a pattern's first try moves the staircase, and a clean one only
+    // if it was heard once (a replay makes it easier). Retries never move it.
     if (clean && round.plays > 1) tempoNote = ' You replayed it, so the tempo stays.';
     else {
       const next = nextTempo(settings.zzTempo, zzRun, clean);
@@ -1244,17 +1266,21 @@ function judgeZigzag(ev) {
       syncSettings();
     }
   }
-  const best = clean && first && round.plays === 1 && round.bpm > (zzStats.best || 0);
+  const best = passed && (m || (first && round.plays === 1)) && round.bpm > (zzStats.best || 0);
   if (best) zzStats.best = round.bpm;
-  zzStats.log.push({ ts: Date.now(), bpm: round.bpm, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra, attempt: round.attempt });
+  if (mastered) zzStats.mastered = (zzStats.mastered || 0) + 1;
+  zzStats.log.push({ ts: Date.now(), bpm: round.bpm, sang: sangAt, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra, attempt: round.attempt, mastered });
   store.saveZigzag(zzStats);
-  // Session score counts patterns, by their first try.
-  if (first) {
+  // Session score: in master mode, patterns mastered; otherwise patterns clean on their first try.
+  if (m) {
+    if (mastered) zzSession.mastered = (zzSession.mastered || 0) + 1;
+  } else if (first) {
     zzSession.n++;
     if (clean) zzSession.clean++;
     zzSession.streak = clean ? zzSession.streak + 1 : 0;
   }
-  round.solved = clean;
+  round.solved = m ? mastered : clean;
+  round.passed = passed;
 
   const wrong = r.notes
     .map((x, i) => (x.ok ? '' : x.sung === null ? `note ${i + 1} (${zzName(x.target)}) was missing` : `note ${i + 1}: you sang ${zzName(x.sung)}, it was ${zzName(x.target)}`))
@@ -1262,32 +1288,55 @@ function judgeZigzag(ev) {
   const off = r.notes.filter((x) => x.ok).map((x) => Math.abs(x.cents));
   const tuning = off.length ? ` Notes you got were ${Math.round(off.reduce((a, b) => a + b, 0) / off.length)}¢ off on average.` : '';
   const extra = r.extra ? ` ${r.extra} extra note${r.extra > 1 ? 's' : ''}.` : '';
+  const pace = m && sangAt ? ` You sang ♩ ${sangAt}.` : '';
+
+  let title;
+  let body;
+  if (mastered) {
+    title = `Mastered at ♩ ${round.bpm}`;
+    body = `All ${n} notes, at speed (you sang ♩ ${sangAt}). New pattern next.`;
+  } else if (clean && !fastEnough) {
+    title = 'Right notes — faster';
+    body = `You sang ♩ ${sangAt || '?'}; this step is ♩ ${round.bpm}. Come in after the clicks and keep their pulse.${tempoNote}`;
+  } else if (clean) {
+    title = `Clean at ♩ ${round.bpm}`;
+    body = `All ${n} notes right.${pace}${tempoNote}${!m && !first ? ` Got it on try ${round.attempt}.` : ''}`;
+  } else {
+    title = `${r.right} of ${n} notes`;
+    body = `${`${wrong.join('; ')}.`.replace(/^./, (c) => c.toUpperCase())}${extra}${tuning}${pace}${tempoNote} Same pattern again${m ? '' : " until it's clean"} — Skip for a new one.`;
+  }
+  const tone = passed ? 'good' : clean || r.right >= n - 1 ? 'warn' : 'bad';
 
   setState(S.DONE);
-  lampSet(clean ? 'good' : r.right >= n - 1 ? 'warn' : 'bad', clean ? (best ? 'new best' : 'clean') : `${r.right} of ${n}`);
-  $('lampSub').textContent = `♩ ${round.bpm}`;
+  lampSet(tone, mastered ? 'mastered' : clean ? (fastEnough ? (best ? 'new best' : 'clean') : 'too slow') : `${r.right} of ${n}`);
+  $('lampSub').textContent = m ? zzLadderText(round.bpm) : `♩ ${round.bpm}`;
   zzView(p, r);
-  if (clean) sound(best ? 'great' : 'good');
+  if (passed) sound(mastered || best ? 'great' : 'good');
+  else if (clean) sound('wobble'); // right notes, not at speed
   else {
     const miss = r.notes.find((x) => !x.ok && x.sung !== null);
     if (miss) sound('off', { dir: miss.cents < 0 ? -1 : 1 });
     else sound('again');
   }
-  const again = clean ? (first ? '' : ` Got it on try ${round.attempt}.`) : ' Same pattern again until it\'s clean — Skip for a new one.';
-  say(
-    clean ? `Clean at ♩ = ${round.bpm}` : `${r.right} of ${n} notes`,
-    `${clean ? `All ${n} notes right.` : `${wrong.join('; ')}.`.replace(/^./, (c) => c.toUpperCase())}${extra}${tuning}${tempoNote}${again}`,
-    clean ? 'good' : r.right >= n - 1 ? 'ok' : 'bad',
-  );
+  say(title, body, passed ? 'good' : tone === 'warn' ? 'ok' : 'bad');
   renderScore();
 
   // After a miss: your take (per the playback setting), then the pattern slowly
-  // with the playhead sweeping the roll, then the same pattern again.
+  // with the playhead sweeping the roll; then the same pattern again (at its next
+  // step in master mode), or a new one once it's done.
   let t = engine.now() + 0.6;
-  if (lastTake && (settings.playback === 'always' || (!clean && settings.playback === 'miss'))) t = engine.playTake(lastTake.samples, t) + 0.4;
+  if (lastTake && (settings.playback === 'always' || (!passed && settings.playback === 'miss'))) t = engine.playTake(lastTake.samples, t) + 0.4;
   if (!clean) t = zzPlay(Math.min(round.bpm, Math.max(70, round.bpm * 0.5)), t) + 0.3;
   quietUntil(t);
-  if (settings.auto) after((t - engine.now()) * 1000 + (clean ? 900 : 1500), clean ? zigzagRound : zzRetry);
+  round.bpm = nextBpm; // the next try's tempo
+  if (settings.auto) after((t - engine.now()) * 1000 + (passed ? 900 : 1500), round.solved ? zigzagRound : zzRetry);
+}
+
+/** "♩ 130 · step 3 of 7 → 240": where this pattern is on its way to the goal. */
+function zzLadderText(bpm) {
+  const steps = ladder(round.master.start, round.master.goal);
+  const i = Math.max(0, steps.findIndex((t) => t >= bpm));
+  return `♩ ${bpm} · step ${i + 1} of ${steps.length} → ♩ ${round.master.goal}`;
 }
 
 /** The same pattern again, at its own tempo, until you sing it clean. */
@@ -1385,10 +1434,25 @@ function zzView(p, r = null) {
 function renderZigzag() {
   const out = $('zzTempoOut');
   out.textContent = `♩ ${settings.zzTempo} · ${(settings.zzTempo / 60).toFixed(1)}/s`;
+  const master = settings.zzMaster;
+  $('zzTempoLabel').textContent = master ? 'Start tempo (each note is a beat)' : 'Tempo (each note is a beat)';
+  $('rowZzGoal').hidden = !master;
+  $('rowZzAdapt').hidden = master;
   const recent = zzStats.log.slice(-20).reverse();
-  $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean first time · run <b>${zzSession.streak}</b>`;
+  if (master) {
+    // The current pattern's ladder, with the step it's on.
+    const m = round && round.kind === 'zigzag' && round.master;
+    const steps = ladder(m ? m.start : Math.min(settings.zzTempo, settings.zzGoal), m ? m.goal : settings.zzGoal);
+    const at = m ? Math.max(0, steps.findIndex((t) => t >= round.bpm)) : -1;
+    const lad = steps.map((t, i) => (i === at ? `<b>♩ ${t}</b>` : `♩ ${t}`)).join(' → ');
+    $('zzSum').innerHTML = `Each pattern climbs: ${lad}. Mastered <b>${zzSession.mastered || 0}</b> this session, <b>${zzStats.mastered || 0}</b> in all · fastest at speed <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b>`;
+  } else {
+    $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean first time · run <b>${zzSession.streak}</b>`;
+  }
   if (!recent.length) {
-    $('zzLog').innerHTML = '<p class="empty">Press Start. Each pattern plays once at the tempo above; sing it back at your own pace. Miss one and it repeats until you sing it clean. Every try shows here with the wrong notes marked.</p>';
+    $('zzLog').innerHTML = master
+      ? '<p class="empty">Press Start. A pattern plays, four clicks keep its pulse, and you sing it back at that speed. Clean and at speed, it comes back 20% faster; at the goal, it\'s mastered and a new one starts. Every try shows here.</p>'
+      : '<p class="empty">Press Start. Each pattern plays once at the tempo above; sing it back at your own pace. Miss one and it repeats until you sing it clean. Every try shows here with the wrong notes marked.</p>';
     return;
   }
   const row = (e) => {
@@ -1401,8 +1465,9 @@ function renderZigzag() {
       .join('');
     const right = e.ok.filter(Boolean).length;
     const clean = right === e.ok.length && !e.extra;
-    const again = e.attempt > 1 ? `<i class="zz-try">try ${e.attempt}</i>` : '';
-    return `<div class="zz-row"><span class="r ${clean ? 'first' : 'miss'}">${right}/${e.ok.length}</span><span class="n">♩ ${e.bpm}</span><span class="zz-notes">${again}${notes}</span><span class="t">${time}</span></div>`;
+    const again = e.mastered ? '<i class="zz-try zz-mastered">mastered</i>' : e.attempt > 1 ? `<i class="zz-try">try ${e.attempt}</i>` : '';
+    const sang = e.sang ? `<small>sang ${e.sang}</small>` : '';
+    return `<div class="zz-row"><span class="r ${clean ? 'first' : 'miss'}">${right}/${e.ok.length}</span><span class="n">♩ ${e.bpm}${sang}</span><span class="zz-notes">${again}${notes}</span><span class="t">${time}</span></div>`;
   };
   $('zzLog').innerHTML = `<div class="hist">${recent.map(row).join('')}</div>`;
 }
@@ -1494,7 +1559,7 @@ function micError(err) {
 function renderControls() {
   document.body.dataset.state = state;
   const main = $('btnMain');
-  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: { intervals: 'Next pair', zigzag: round && round.kind === 'zigzag' && !round.solved ? 'Try again' : 'Next pattern' }[mode] || 'Next note', free: 'Listening…' }[state];
+  main.textContent = { idle: 'Start', playing: 'Playing…', asking: 'Name it…', listening: 'Listening…', capturing: 'Listening…', finding: 'Listening…', between: 'Try again', done: { intervals: 'Next pair', zigzag: round && round.kind === 'zigzag' && !round.solved ? (round.master ? (round.passed ? 'Faster' : 'Again') : 'Try again') : 'Next pattern' }[mode] || 'Next note', free: 'Listening…' }[state];
   main.disabled = ![S.IDLE, S.BETWEEN, S.DONE].includes(state);
   $('btnReplay').disabled = !(round && round.midi && [S.ASKING, S.LISTENING, S.FINDING, S.BETWEEN, S.DONE].includes(state));
   $('btnSkip').disabled = state === S.IDLE || state === S.FREE;
@@ -1507,7 +1572,7 @@ function renderControls() {
   else if (round && round.kind === 'calibrate') badge = 'Home note';
   else if (round && round.kind === 'focus') badge = `${noteName(round.midi)} · ${soundName(round.timbre)}`;
   else if (round && round.kind === 'interval') badge = round.pair.label;
-  else if (round && round.kind === 'zigzag') badge = `${round.pattern.midis.length} notes · ♩ ${round.bpm}${round.attempt > 1 ? ` · try ${round.attempt}` : ''}`;
+  else if (round && round.kind === 'zigzag') badge = `${round.pattern.midis.length} notes · ♩ ${round.bpm}${round.master ? ` → ${round.master.goal}` : ''}${!round.master && round.attempt > 1 ? ` · try ${round.attempt}` : ''}`;
   else if (round) badge = `${noteName(round.midi)} · ${round.kind === 'find' ? 'find it' : round.cold ? 'cold check' : round.review ? 'review' : 'land it'}`;
   $('tryBadge').textContent = badge;
   const key = $('keyBadge');
@@ -1726,6 +1791,8 @@ const FIELDS = [
   ['zzKey', 'zzKey'],
   ['zzTempo', 'zzTempo'],
   ['zzAdapt', 'zzAdapt'],
+  ['zzMaster', 'zzMaster'],
+  ['zzGoal', 'zzGoal'],
 ];
 
 function fillSelect(el, options) {

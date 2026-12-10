@@ -74,8 +74,17 @@ const median = (xs) => {
  * shorter than `minDur`, which are dropped; neighbours that end up at the
  * same pitch are merged. Returns [{ t0, t1, midi }] with midi fractional.
  */
-export function segmentNotes(frames, { gap = 0.07, jump = 0.5, smooth = 0.15, minDur = 0.08 } = {}) {
+export function segmentNotes(frames, { gap = 0.07, jump = 0.5, smooth = 0.15, minDur = 0.08, expect = 0 } = {}) {
   if (!frames.length) return [];
+  // Sung fast, notes get shorter than the smoothing window and would blur
+  // together. Knowing how many notes the phrase should hold, its length gives
+  // the singer's own beat; scale the window to it. (Sung slowly, this changes
+  // nothing, so wide vibrato still averages out.)
+  if (expect > 1 && frames.length > 1) {
+    const beat = (frames[frames.length - 1].t - frames[0].t) / expect;
+    smooth = Math.min(smooth, 0.45 * beat);
+    minDur = Math.min(minDur, 0.3 * beat);
+  }
   const raw = frames.map((f) => 69 + 12 * Math.log2(f.freq / 440));
   const m = raw.map((_, i) => median(raw.slice(Math.max(0, i - 2), i + 3))); // drop 1–2 frame glitches
 
@@ -181,6 +190,40 @@ export function matchPattern(targets, sung, { anyOctave = false } = {}) {
  * slower. It settles where you get about seven in ten right.
  * Returns { tempo, run } (run: clean patterns since the last change).
  */
+/** The tempo you sang at, notes a minute, from the onsets of the sung notes; null for fewer than two. */
+export function sungTempo(sung) {
+  if (sung.length < 2) return null;
+  const span = sung[sung.length - 1].t0 - sung[0].t0;
+  return span > 0 ? Math.round((60 * (sung.length - 1)) / span) : null;
+}
+
+// Mastering one pattern: it stays until you sing it clean, and at speed, at the goal tempo.
+export const MASTER_STEP = 1.2; // each pass speeds it up 20%
+export const MASTER_SPEED = 0.85; // you must sing at least this fraction of the step's tempo
+
+/** The tempos one pattern climbs through, start to goal. */
+export function ladder(start, goal) {
+  const out = [Math.min(start, goal)];
+  while (out[out.length - 1] < goal) out.push(Math.min(goal, Math.max(out[out.length - 1] + 1, Math.round(out[out.length - 1] * MASTER_STEP))));
+  return out;
+}
+
+/**
+ * After a try at the current step. m: { tempo, start, goal, fails }. passed =
+ * clean and sung fast enough. A pass moves up a step (or masters the pattern
+ * at the goal); two fails in a row at one step move down one, never below the start.
+ */
+export function masteryNext(m, passed) {
+  const steps = ladder(m.start, m.goal);
+  const i = Math.max(0, steps.findIndex((t) => t >= m.tempo));
+  if (passed) {
+    if (i >= steps.length - 1) return { ...m, fails: 0, mastered: true };
+    return { ...m, tempo: steps[i + 1], fails: 0, mastered: false };
+  }
+  if (m.fails + 1 >= 2) return { ...m, tempo: steps[Math.max(0, i - 1)], fails: 0, mastered: false };
+  return { ...m, fails: m.fails + 1, mastered: false };
+}
+
 export function nextTempo(tempo, run, clean) {
   if (!clean) return { tempo: Math.max(TEMPO_MIN, Math.round(tempo * 0.9)), run: 0 };
   if (run + 1 >= 2) return { tempo: Math.min(TEMPO_MAX, Math.round(tempo * 1.08)), run: 0 };

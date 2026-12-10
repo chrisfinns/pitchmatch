@@ -187,3 +187,54 @@ test('roll: sung notes stretch the range a little, then clamp', () => {
   assert.equal(far.lo, 56); // pad 1 + reach 3
   assert.equal(far.yOf(40), far.yOf(56)); // clamped to the edge
 });
+
+// ---- mastering one pattern -------------------------------------------------
+
+import { ladder, masteryNext, sungTempo } from '../js/zigzag.js';
+
+test('ladder climbs 20% a step from start to goal', () => {
+  assert.deepEqual(ladder(90, 240), [90, 108, 130, 156, 187, 224, 240]);
+  assert.deepEqual(ladder(240, 240), [240]);
+  assert.deepEqual(ladder(300, 240), [240]); // a start above the goal is just the goal
+});
+
+test('masteryNext: passes climb, the goal masters, two fails step down but not below the start', () => {
+  let m = { tempo: 90, start: 90, goal: 240, fails: 0 };
+  m = masteryNext(m, true);
+  assert.equal(m.tempo, 108);
+  m = masteryNext(m, false);
+  assert.deepEqual([m.tempo, m.fails], [108, 1]);
+  m = masteryNext(m, false);
+  assert.deepEqual([m.tempo, m.fails], [90, 0]);
+  m = masteryNext(masteryNext(m, false), false);
+  assert.equal(m.tempo, 90); // floor
+  m = { tempo: 224, start: 90, goal: 240, fails: 0 };
+  m = masteryNext(m, true);
+  assert.equal(m.tempo, 240);
+  assert.equal(m.mastered, false);
+  assert.equal(masteryNext(m, true).mastered, true);
+});
+
+test('sungTempo reads notes a minute from the onsets', () => {
+  assert.equal(sungTempo([{ t0: 0 }, { t0: 0.25 }, { t0: 0.5 }, { t0: 0.75 }]), 240);
+  assert.equal(sungTempo([{ t0: 1 }]), null);
+});
+
+test('a fast sung phrase reads note for note when the reader knows how many to expect', () => {
+  const DT = 512 / 48000;
+  const p = [57, 60, 58, 62, 59, 64];
+  const frames = [];
+  const beat = 60 / 420; // 7 notes a second
+  for (let t = 0; t < p.length * beat; t += DT) {
+    const i = Math.min(p.length - 1, Math.floor(t / beat));
+    const u = t - i * beat;
+    const m = i > 0 && u < 0.03 ? p[i - 1] + (p[i] - p[i - 1]) * (u / 0.03) : p[i];
+    frames.push({ t, freq: 440 * 2 ** ((m + 0.08 * Math.sin(2 * Math.PI * 5.5 * t) - 69) / 12) });
+  }
+  const sloppy = matchPattern(p, segmentNotes(frames));
+  const sharp = matchPattern(p, segmentNotes(frames, { expect: p.length }));
+  assert.ok(sloppy.right < p.length, 'without the hint the notes blur together');
+  assert.equal(sharp.right, p.length);
+  assert.equal(sharp.extra, 0);
+  assert.ok(Math.abs(sungTempo(segmentNotes(frames, { expect: p.length })) - 420) < 15);
+});

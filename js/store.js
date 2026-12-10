@@ -25,7 +25,9 @@ export const DEFAULTS = {
   zzTurns: 'every', // change direction at every note, or 'mixed' (every 1–3 notes)
   zzKey: 'every5', // as ivKey
   zzTempo: 90, // every note is a beat; Hanon in 16ths at ♩ = 100 is 400 here
-  zzAdapt: true, // the tempo follows your results (zigzag.js nextTempo)
+  zzAdapt: true, // the tempo follows your results (zigzag.js nextTempo); not used in master mode
+  zzMaster: true, // stay on one pattern, climbing from zzTempo, until it's clean and at speed at zzGoal
+  zzGoal: 240, // notes a minute; 240 = 4 a second
   rangePreset: 'baritone',
   low: 43,
   high: 64,

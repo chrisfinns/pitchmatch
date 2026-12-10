@@ -255,14 +255,24 @@
         </select>
       </label>
       <label>Key <select id="zzKey"></select></label>
-      <label class="zz-tempo">Tempo (each note is a beat) <span class="range"><input type="range" id="zzTempo" min="40" max="480" step="1"><output id="zzTempoOut"></output></span></label>
-      <label class="check"><input type="checkbox" id="zzAdapt"> <span>Speed up as I get them right</span></label>
+      <label class="zz-tempo"><span id="zzTempoLabel">Tempo (each note is a beat)</span> <span class="range"><input type="range" id="zzTempo" min="40" max="480" step="1"><output id="zzTempoOut"></output></span></label>
+      <label class="check"><input type="checkbox" id="zzMaster"> <span>Master each pattern: same one, faster, until I sing it at the goal</span></label>
+      <label id="rowZzGoal">Goal
+        <select id="zzGoal">
+          <option value="180">♩ 180 · 3 notes a second</option>
+          <option value="240">♩ 240 · 4 a second</option>
+          <option value="300">♩ 300 · 5 a second</option>
+          <option value="360">♩ 360 · 6 a second</option>
+          <option value="480">♩ 480 · 8 a second</option>
+        </select>
+      </label>
+      <label class="check" id="rowZzAdapt"><input type="checkbox" id="zzAdapt"> <span>Speed up as I get them right</span></label>
     </div>
     <p class="focus-sum" id="zzSum"></p>
     <details class="iv-rule">
       <summary>Why fast zigzags are hard</summary>
       <p>When notes jump up and down quickly, the ear tends to split them into two lines, a high one and a low one (<b>auditory stream segregation</b>). You lose how the notes connect. The faster the notes and the wider the leaps, the stronger the split. A run that keeps going one way stays a single line, which is why those feel easy.</p>
-      <p>At speed the ear also keeps the up/down <b>shape</b> before the exact pitches. This drill trains both: hear the pattern fast, sing it back at your own pace. Two clean patterns in a row speed it up 8%; a miss slows it 10%, so it settles where you get about seven in ten. Replaying a pattern before you sing holds the tempo.</p>
+      <p>At speed the ear also keeps the up/down <b>shape</b> before the exact pitches. This drill trains both. With <b>Master each pattern</b> on, one pattern stays and gets 20% faster every time you sing it clean at its speed, until you sing it at the goal; the clicks after it keep its pulse. With it off, each pattern is new: two clean in a row speed the tempo up 8%, a miss slows it 10%, and you sing back at your own pace.</p>
       <p>Hanon in 16ths at ♩ = 100 is 400 notes a minute: ♩ = 400 here.</p>
     </details>
   </section>

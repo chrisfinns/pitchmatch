@@ -195,6 +195,8 @@ body[data-mode="zigzag"] .lamp[data-tone="bad"] b { color: var(--bad); }
 .zz-notes i { font-style: normal; color: var(--muted); margin: 0 3px; font-size: 11px; }
 .zz-notes .bad { color: var(--bad); font-weight: 700; text-decoration: underline; }
 .zz-notes .zz-try { color: var(--warn); margin: 0 8px 0 0; }
+.zz-notes .zz-mastered { color: var(--good); }
+.zz-row .n small { display: block; font-size: 10px; }
 
 /* Pocket mode: a black screen that swallows stray touches; hold the button to get out. */
 .pocket {
