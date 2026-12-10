@@ -192,14 +192,19 @@ test('roll: sung notes stretch the range a little, then clamp', () => {
 
 import { ladder, masteryNext, sungTempo } from '../js/zigzag.js';
 
-test('ladder climbs 20% a step from start to goal', () => {
-  assert.deepEqual(ladder(90, 240), [90, 108, 130, 156, 187, 224, 240]);
+test('ladder climbs a set percentage a step from start to goal', () => {
+  assert.deepEqual(ladder(90, 240, 1.2), [90, 108, 130, 156, 187, 224, 240]);
+  const slow = ladder(90, 240); // the default: +3%
+  assert.equal(slow[1], 93);
+  assert.equal(slow[slow.length - 1], 240);
+  assert.ok(slow.length > 30 && slow.every((t, i) => !i || t > slow[i - 1])); // small, steady, always rising
+  assert.deepEqual(ladder(40, 43, 1.02).slice(0, 3), [40, 41, 42]); // at least +1 a step
   assert.deepEqual(ladder(240, 240), [240]);
   assert.deepEqual(ladder(300, 240), [240]); // a start above the goal is just the goal
 });
 
 test('masteryNext: passes climb, the goal masters, two fails step down but not below the start', () => {
-  let m = { tempo: 90, start: 90, goal: 240, fails: 0 };
+  let m = { tempo: 90, start: 90, goal: 240, step: 1.2, fails: 0 };
   m = masteryNext(m, true);
   assert.equal(m.tempo, 108);
   m = masteryNext(m, false);
@@ -208,7 +213,7 @@ test('masteryNext: passes climb, the goal masters, two fails step down but not b
   assert.deepEqual([m.tempo, m.fails], [90, 0]);
   m = masteryNext(masteryNext(m, false), false);
   assert.equal(m.tempo, 90); // floor
-  m = { tempo: 224, start: 90, goal: 240, fails: 0 };
+  m = { tempo: 224, start: 90, goal: 240, step: 1.2, fails: 0 };
   m = masteryNext(m, true);
   assert.equal(m.tempo, 240);
   assert.equal(m.mastered, false);

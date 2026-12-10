@@ -105,7 +105,8 @@ async function start() {
     await engine.start(onFrame, { speakerFix: settings.speakerFix, timbre: settings.timbre });
   } catch (err) {
     renderControls();
-    say('Microphone needed', micError(err), 'bad');
+    const mic = ['NotAllowedError', 'SecurityError', 'NotFoundError'].includes(err.name);
+    say(mic ? 'Microphone needed' : "Couldn't start", micError(err), 'bad');
     return;
   } finally {
     starting = false;
@@ -1207,7 +1208,7 @@ function zigzagRound() {
   const pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
   round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0, attempt: 1, solved: false };
   // Master mode: this pattern stays, climbing from the start tempo, until it's clean and at speed at the goal.
-  if (settings.zzMaster) round.master = { tempo: Math.min(settings.zzTempo, settings.zzGoal), start: Math.min(settings.zzTempo, settings.zzGoal), goal: settings.zzGoal, fails: 0 };
+  if (settings.zzMaster) round.master = { tempo: Math.min(settings.zzTempo, settings.zzGoal), start: Math.min(settings.zzTempo, settings.zzGoal), goal: settings.zzGoal, step: 1 + settings.zzStep / 100, fails: 0 };
   if (round.master) round.bpm = round.master.tempo;
   lastTake = null;
   scopeMode = 'idle';
@@ -1251,7 +1252,7 @@ function judgeZigzag(ev) {
     mastered = nm.mastered;
     nextBpm = nm.tempo;
     round.master = nm;
-    if (passed && !mastered) tempoNote = ` Next: ♩ ${nextBpm}, same pattern.`;
+    if (passed && !mastered) tempoNote = nextBpm >= m.goal ? ` Next: ♩ ${nextBpm}, the goal.` : ` Next: ♩ ${nextBpm} (+${settings.zzStep}%).`;
     else if (!passed && nextBpm < round.bpm) tempoNote = ` Back a step: ♩ ${nextBpm}.`;
   } else if (settings.zzAdapt && first) {
     // Tempo: only a pattern's first try moves the staircase, and a clean one only
@@ -1329,14 +1330,15 @@ function judgeZigzag(ev) {
   if (!clean) t = zzPlay(Math.min(round.bpm, Math.max(70, round.bpm * 0.5)), t) + 0.3;
   quietUntil(t);
   round.bpm = nextBpm; // the next try's tempo
-  if (settings.auto) after((t - engine.now()) * 1000 + (passed ? 900 : 1500), round.solved ? zigzagRound : zzRetry);
+  // Master mode carries straight on (a little faster after a clean try); no tap needed.
+  if (settings.auto || m) after((t - engine.now()) * 1000 + (passed ? 700 : 1500), round.solved ? zigzagRound : zzRetry);
 }
 
 /** "♩ 130 · step 3 of 7 → 240": where this pattern is on its way to the goal. */
 function zzLadderText(bpm) {
-  const steps = ladder(round.master.start, round.master.goal);
+  const steps = ladder(round.master.start, round.master.goal, round.master.step);
   const i = Math.max(0, steps.findIndex((t) => t >= bpm));
-  return `♩ ${bpm} · step ${i + 1} of ${steps.length} → ♩ ${round.master.goal}`;
+  return `♩ ${bpm} → ♩ ${round.master.goal} · step ${i + 1} of ${steps.length}`;
 }
 
 /** The same pattern again, at its own tempo, until you sing it clean. */
@@ -1437,15 +1439,18 @@ function renderZigzag() {
   const master = settings.zzMaster;
   $('zzTempoLabel').textContent = master ? 'Start tempo (each note is a beat)' : 'Tempo (each note is a beat)';
   $('rowZzGoal').hidden = !master;
+  $('rowZzStep').hidden = !master;
   $('rowZzAdapt').hidden = master;
   const recent = zzStats.log.slice(-20).reverse();
   if (master) {
     // The current pattern's ladder, with the step it's on.
     const m = round && round.kind === 'zigzag' && round.master;
-    const steps = ladder(m ? m.start : Math.min(settings.zzTempo, settings.zzGoal), m ? m.goal : settings.zzGoal);
+    const start = m ? m.start : Math.min(settings.zzTempo, settings.zzGoal);
+    const goal = m ? m.goal : settings.zzGoal;
+    const steps = ladder(start, goal, 1 + settings.zzStep / 100);
     const at = m ? Math.max(0, steps.findIndex((t) => t >= round.bpm)) : -1;
-    const lad = steps.map((t, i) => (i === at ? `<b>♩ ${t}</b>` : `♩ ${t}`)).join(' → ');
-    $('zzSum').innerHTML = `Each pattern climbs: ${lad}. Mastered <b>${zzSession.mastered || 0}</b> this session, <b>${zzStats.mastered || 0}</b> in all · fastest at speed <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b>`;
+    const now = m ? ` · now <b>♩ ${round.bpm}</b> (step ${at + 1} of ${steps.length})` : ` · ${steps.length} steps`;
+    $('zzSum').innerHTML = `Each pattern climbs from ♩ ${start} to ♩ ${goal}, +${settings.zzStep}% per clean try${now}. Mastered <b>${zzSession.mastered || 0}</b> this session, <b>${zzStats.mastered || 0}</b> in all · fastest at speed <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b>`;
   } else {
     $('zzSum').innerHTML = `Fastest clean: <b>${zzStats.best ? `♩ ${zzStats.best}` : '–'}</b> · this session <b>${zzSession.clean}</b> of ${zzSession.n} clean first time · run <b>${zzSession.streak}</b>`;
   }
@@ -1793,6 +1798,7 @@ const FIELDS = [
   ['zzAdapt', 'zzAdapt'],
   ['zzMaster', 'zzMaster'],
   ['zzGoal', 'zzGoal'],
+  ['zzStep', 'zzStep'],
 ];
 
 function fillSelect(el, options) {

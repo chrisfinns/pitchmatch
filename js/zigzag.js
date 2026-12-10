@@ -198,23 +198,23 @@ export function sungTempo(sung) {
 }
 
 // Mastering one pattern: it stays until you sing it clean, and at speed, at the goal tempo.
-export const MASTER_STEP = 1.2; // each pass speeds it up 20%
+export const MASTER_STEP = 1.03; // each clean try speeds it up 3% (the app's default; set per pattern)
 export const MASTER_SPEED = 0.85; // you must sing at least this fraction of the step's tempo
 
-/** The tempos one pattern climbs through, start to goal. */
-export function ladder(start, goal) {
+/** The tempos one pattern climbs through, start to goal, `step` (e.g. 1.03 = +3%) at a time, at least 1 a step. */
+export function ladder(start, goal, step = MASTER_STEP) {
   const out = [Math.min(start, goal)];
-  while (out[out.length - 1] < goal) out.push(Math.min(goal, Math.max(out[out.length - 1] + 1, Math.round(out[out.length - 1] * MASTER_STEP))));
+  while (out[out.length - 1] < goal) out.push(Math.min(goal, Math.max(out[out.length - 1] + 1, Math.round(out[out.length - 1] * step))));
   return out;
 }
 
 /**
- * After a try at the current step. m: { tempo, start, goal, fails }. passed =
+ * After a try at the current step. m: { tempo, start, goal, step, fails }. passed =
  * clean and sung fast enough. A pass moves up a step (or masters the pattern
  * at the goal); two fails in a row at one step move down one, never below the start.
  */
 export function masteryNext(m, passed) {
-  const steps = ladder(m.start, m.goal);
+  const steps = ladder(m.start, m.goal, m.step);
   const i = Math.max(0, steps.findIndex((t) => t >= m.tempo));
   if (passed) {
     if (i >= steps.length - 1) return { ...m, fails: 0, mastered: true };

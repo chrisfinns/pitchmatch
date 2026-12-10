@@ -28,6 +28,7 @@ export const DEFAULTS = {
   zzAdapt: true, // the tempo follows your results (zigzag.js nextTempo); not used in master mode
   zzMaster: true, // stay on one pattern, climbing from zzTempo, until it's clean and at speed at zzGoal
   zzGoal: 240, // notes a minute; 240 = 4 a second
+  zzStep: 3, // master mode: % faster after each clean try
   rangePreset: 'baritone',
   low: 43,
   high: 64,

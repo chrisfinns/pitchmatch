@@ -87,6 +87,7 @@ function envelope(g, at, dur, level, hold) {
 const WINDOW = 2048;
 const HOP = 512;
 const RING_SECONDS = 16; // how much mic audio is kept, in memory only, for playback (a sung-back zigzag can be long)
+const KEEP_MIC_MS = 60000; // after Stop, the mic stays open this long so a restart doesn't ask for it again
 
 /** iPhone / iPad (every browser there is WebKit). */
 export const IS_IOS =
@@ -190,10 +191,16 @@ export class AudioEngine {
       }
       this._connectOutput(chain.output);
 
-      // Raw mic: the browser's voice processing bends and gates pitch.
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
-      });
+      // Raw mic: the browser's voice processing bends and gates pitch. A mic
+      // kept from a recent Stop is reused, so the browser doesn't ask again.
+      const kept = this.kept && this.kept.getAudioTracks().some((t) => t.readyState === 'live') ? this.kept : null;
+      clearTimeout(this.keptTimer);
+      this.kept = null;
+      this.stream =
+        kept ||
+        (await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+        }));
 
       await ctx.audioWorklet.addModule(new URL('./worklet.js', import.meta.url));
       const decim = Math.max(1, Math.round(ctx.sampleRate / 48000));
@@ -291,7 +298,17 @@ export class AudioEngine {
   }
 
   stop() {
-    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    // Keep the mic for a minute (unused: nothing reads it once the context is
+    // closed) so a quick restart doesn't make the browser ask for it again.
+    if (this.stream) {
+      const s = this.stream;
+      clearTimeout(this.keptTimer);
+      this.kept = s;
+      this.keptTimer = setTimeout(() => {
+        s.getTracks().forEach((t) => t.stop());
+        if (this.kept === s) this.kept = null;
+      }, KEEP_MIC_MS);
+    }
     if (this.outEl) {
       this.outEl.pause();
       this.outEl.srcObject = null;
@@ -314,6 +331,8 @@ export class AudioEngine {
     this.noiseBuf = null;
     this.ring = null;
     this.ringPos = 0;
+    // Nodes of the closed context: a later setVolume or note must not touch them.
+    this.master = this.side = this.vol = null;
   }
 
   /**
@@ -364,7 +383,7 @@ export class AudioEngine {
   /** Master volume, 0–100. Applies at once, with a short glide so it doesn't click. */
   setVolume(v) {
     this.volume = v;
-    if (this.vol) this.vol.gain.setTargetAtTime(volumeGain(v), this.now(), 0.03);
+    if (this.vol && this.ctx) this.vol.gain.setTargetAtTime(volumeGain(v), this.now(), 0.03);
   }
 
   /** Fetch and decode one file (once). Never rejects: a failed file just stays missing. */
