@@ -121,6 +121,20 @@ export function placePair(pair, tonic, low, high, rnd = Math.random) {
 /** A pair is memorized after MEMORIZED recalls in a row. */
 export const memorized = (s) => !!s && (s.streak || 0) >= MEMORIZED;
 
+/** The scale degree (0 = do … 6 = ti) nearest to a sung pitch (fractional MIDI) in the major key on `tonic`. */
+export function nearestSyllable(midi, tonic) {
+  let best = 0;
+  let dist = Infinity;
+  for (let oct = -1; oct <= 1; oct++) {
+    MAJOR.forEach((step, deg) => {
+      const base = tonic + step + 12 * (Math.floor((midi - tonic) / 12) + oct);
+      const d = Math.abs(midi - base);
+      if (d < dist) [best, dist] = [deg, d];
+    });
+  }
+  return best;
+}
+
 /**
  * The next pair to drill, never the same twice in a row. Pairs you haven't
  * memorized come up three times as often, more so the more you've missed them.
@@ -158,7 +172,7 @@ export function recordRep(stats, pair, picked, sungOk) {
       s.recallOk++;
       s.streak = (s.streak || 0) + 1;
     } else {
-      const w = SOLFEGE[picked];
+      const w = picked >= 0 ? SOLFEGE[picked] : 'nothing';
       s.wrong[w] = (s.wrong[w] || 0) + 1;
       s.streak = 0;
       ok = false;

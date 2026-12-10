@@ -14,7 +14,7 @@ import { AudioEngine, IS_IOS, HAS_EARMASTER, SOUNDS, soundName } from './audio.j
 import { NoteTracker } from './capture.js';
 import { evaluateAttempt, describe } from './evaluate.js';
 import { RANGES, NOTE_NAMES, midiToFreq, noteName, pickRound, keyContext, keyLabel, degreeLabel, pc } from './music.js';
-import { INTERVALS, IV, FAMILIES, SOLFEGE, MEMORIZED, intervalPairs, walk, placePair, pickPair, recordRep, pairTable, memorized } from './intervals.js';
+import { INTERVALS, IV, FAMILIES, SOLFEGE, MEMORIZED, intervalPairs, walk, placePair, pickPair, recordRep, pairTable, memorized, nearestSyllable } from './intervals.js';
 import { genPattern, segmentNotes, matchPattern, nextTempo, degName, rollLayout } from './zigzag.js';
 import { createPractice, pickPractice, recordFind, recordLand, learning } from './practice.js';
 import { Scope } from './scope.js';
@@ -175,13 +175,15 @@ function playReference(withContext) {
     });
   } else {
     const counted = settings.clicks && round.kind !== 'find';
-    if (round.kind === 'interval') setCue('wait', round.pair.label, `this is ${SOLFEGE[round.pair.from]}`);
+    if (round.kind === 'interval') setCue('wait', round.phase === 1 ? ivAsk() : round.pair.label, round.phase === 1 ? `this is ${SOLFEGE[round.pair.from]}` : 'listen');
     else if (round.kind === 'zigzag') setCue('wait', 'Listen', `${round.pattern.midis.length} notes · ♩ ${round.bpm}`);
     else setCue('wait', 'Wait', 'listen');
     const lead = round.kind === 'zigzag'
       ? `${round.pattern.midis.length} notes at ♩ = ${round.bpm}. Then sing them back, at your own pace.`
       : round.kind === 'interval'
-      ? `Hear ${SOLFEGE[round.pair.to]} in your head${counted ? ' through the clicks' : ''}, then sing it.`
+      ? round.phase === 1
+        ? `Then sing ${SOLFEGE[round.pair.from]} and the note it goes ${round.pair.dir} to${counted ? ', after the clicks' : ''}.`
+        : `Then sing both on their syllables: “${SOLFEGE[round.pair.from]}”, “${SOLFEGE[round.pair.to]}”.`
       : round.kind === 'focus'
       ? `${soundName(timbre)}. ${counted ? 'Hear it through the clicks, then land on it.' : 'Hear it in your head, then land on it.'}`
       : round.cold
@@ -190,14 +192,16 @@ function playReference(withContext) {
           find: 'Then sing, and steer until the panel goes green.',
           land: counted ? 'Hear it in your head through the clicks. Then land on it.' : 'Hear it in your head first. Then land on it.',
         }[round.kind];
-    say(round.kind === 'interval' ? `This is ${SOLFEGE[round.pair.from]}…` : round.tryNo === 1 ? 'Listen…' : 'Listen again…', lead || (counted ? 'Wait for the clicks, then sing it back.' : 'Wait for the note to finish, then sing it back.'));
+    say(round.kind === 'interval' ? (round.phase === 1 ? `This is ${SOLFEGE[round.pair.from]}…` : `${round.pair.label}…`) : round.tryNo === 1 ? 'Listen…' : 'Listen again…', lead || (counted ? 'Wait for the clicks, then sing it back.' : 'Wait for the note to finish, then sing it back.'));
   }
 
-  // Intervals: the app plays the first note of the pair; you sing the second.
+  // Intervals: round 1 plays the first note of the pair, round 2 the pair; you sing both notes.
   // Zigzag: the whole pattern.
   if (round.kind === 'zigzag') round.plays++;
   const refEnd = round.kind === 'zigzag'
     ? playNotes(round.pattern.midis, at, round.bpm, timbre)
+    : round.kind === 'interval' && round.phase === 2
+    ? ivPlayPair(at, timbre)
     : engine.playNote(round.kind === 'interval' ? round.ref : round.midi, { at, dur: NOTE_DUR, vel: 0.85, timbre });
   // Listening opens as the note releases (or after a silent gap, to train holding
   // the pitch in memory); the tracker itself waits for real silence.
@@ -226,7 +230,7 @@ function playReference(withContext) {
 
 function listen() {
   if (round.kind === 'find') return listenFind();
-  tracker.phrase = round.kind === 'zigzag';
+  tracker.phrase = round.kind === 'zigzag' || round.kind === 'interval'; // several notes, until you stop
   tracker.hold = holdFor();
   tracker.reset();
   earlyVoice = 0;
@@ -236,19 +240,22 @@ function listen() {
 }
 
 /** The big word while you wait: WAIT, or in intervals mode the pair you're about to sing. */
-const cueWait = () => (round && round.kind === 'interval' ? round.pair.label : 'Wait');
+const cueWait = () => (round && round.kind === 'interval' ? (round.phase === 1 ? ivAsk() : round.pair.label) : 'Wait');
 const zzLen = () => round.pattern.midis.length;
-const cueTo = () => (round && round.kind === 'interval' ? ` ${SOLFEGE[round.pair.to]}` : '');
+const cueTo = () => (round && round.kind === 'interval' ? (round.phase === 1 ? ` ${SOLFEGE[round.pair.from]} ${round.pair.dir === 'up' ? '↑' : '↓'} ?` : ` ${SOLFEGE[round.pair.from]} · ${SOLFEGE[round.pair.to]}`) : '');
 
 const holdFor = () =>
-  round.kind === 'test' ? settings.hold : ['land', 'focus', 'interval'].includes(round.kind) ? LAND_HOLD : round.kind === 'zigzag' ? Math.min(15, 3 + 1.2 * zzLen()) : 1;
+  round.kind === 'test' ? settings.hold : ['land', 'focus'].includes(round.kind) ? LAND_HOLD : round.kind === 'interval' ? 5 : round.kind === 'zigzag' ? Math.min(15, 3 + 1.2 * zzLen()) : 1;
 
 function prompt() {
   if (round.kind === 'calibrate') return ['Sing any comfortable note', 'A relaxed “ah”, wherever your voice sits naturally. Hold it for a second — practice starts from there.'];
   if (round.kind === 'zigzag') return ['Sing it back', `All ${zzLen()} notes, at your own pace — one clear note each, on any syllable. Stop when you're done.`];
   if (round.kind === 'interval') {
     const p = round.pair;
-    return [`Sing ${SOLFEGE[p.to]}`, `From ${SOLFEGE[p.from]}. One short, clean note — no sliding.`];
+    const [from, to] = [SOLFEGE[p.from], SOLFEGE[p.to]];
+    return round.phase === 1
+      ? [`Sing ${from}, then ${p.dir}`, `Two clear notes: ${from}, then the one it goes ${p.dir} to, from memory. Then stop.`]
+      : [`Sing ${from} · ${to}`, `“${from}” on the first note, “${to}” on the second. Then stop.`];
   }
   if (round.kind === 'land' || round.kind === 'focus') return ['Sing it', 'One short, clean note. Be on it from the first instant — no sliding.'];
   return ['Sing it', round.tryNo === 1 ? 'Blind try. Land straight on the pitch and hold it steady.' : 'Watch the analyzer. Hit the centre line from the very first instant.'];
@@ -290,7 +297,7 @@ function onFrame(f) {
   if (!ev) return;
   if (ev.type === 'armed') {
     if (cue.sub) say(...prompt(), 'go'); // drop the "let it go quiet" hint now that it has
-    if (round.kind === 'interval') setCue('go', SOLFEGE[round.pair.to], 'sing it');
+    if (round.kind === 'interval') setCue('go', ivSingCue(), 'sing both'); // round 1 never shows the answer
     else if (round.kind === 'zigzag') setCue('go', 'Sing', `all ${zzLen()} notes`);
     else setCue('go', 'Sing', round.kind === 'test' && round.tryNo === 1 ? 'blind — trust your ear' : '');
   } else if (ev.type === 'onset') {
@@ -298,6 +305,11 @@ function onFrame(f) {
     if (round.kind === 'zigzag') {
       say('Singing…', 'Stop when you’ve sung the last note.', 'go');
       setCue('go', 'Sing', `all ${zzLen()} notes · then stop`);
+      return;
+    }
+    if (round.kind === 'interval') {
+      say('Singing…', 'Stop after the second note.', 'go');
+      setCue('go', ivSingCue(), 'then stop');
       return;
     }
     say('Hold it…', '', 'go');
@@ -314,9 +326,10 @@ function onFrame(f) {
     holdBar(false);
     if (ev.coverage < 0.75) return unreadable();
     // Keep the note you just sang (from just before its onset, so a scoop is audible).
-    const samples = round.kind === 'calibrate' ? null : engine.take(ev.t0 - 0.2, round.kind === 'zigzag' ? f.t - tracker.phraseEnd + 0.15 : f.t + 0.03);
+    const samples = round.kind === 'calibrate' ? null : engine.take(ev.t0 - 0.2, tracker.phrase ? f.t - tracker.phraseEnd + 0.15 : f.t + 0.03);
     lastTake = samples && { samples, midi: round.midi, timbre: round.timbre || settings.timbre };
     if (lastTake && round.kind === 'zigzag') Object.assign(lastTake, { pattern: round.pattern.midis, bpm: round.bpm });
+    if (lastTake && round.kind === 'interval') Object.assign(lastTake, { pattern: [round.ref, round.midi], bpm: 60 });
     if (round.kind === 'calibrate') setHome(ev);
     else if (round.kind === 'land') judgeLand(ev);
     else if (round.kind === 'focus') judgeFocus(ev);
@@ -929,7 +942,13 @@ function nextKey(which) {
   return { tonic, fresh: true };
 }
 
-/** One rep: set the key, show the first syllable, then (after you pick the second) play the first note. */
+/**
+ * One rep, in two rounds, both sung:
+ *   1. "fa ↑ ?" — you hear fa and sing both notes: fa, then the one it goes
+ *      to, from memory. Your second note is what memorizes the pair.
+ *   2. "fa ↑ la" — the pair plays with its syllables, then you sing both on
+ *      them ("fa", "la"). Can be switched off.
+ */
 function intervalRound() {
   const pairs = intervalPairs(ivSelected(), settings.ivDir);
   const k = nextKey('iv');
@@ -941,7 +960,7 @@ function intervalRound() {
     place = placePair(pair, k.tonic, settings.low, settings.high);
   }
   if (!place) place = placePair(pair, k.tonic, 36, 84); // a range too narrow for this pair: sing it anyway
-  round = { kind: 'interval', pair, key: { tonic: k.tonic, scale: 'major' }, ref: place.midi1, midi: place.midi2, freq: midiToFreq(place.midi2), tryNo: 1, picked: null, keyEnd: 0 };
+  round = { kind: 'interval', pair, key: { tonic: k.tonic, scale: 'major' }, ref: place.midi1, midi: place.midi2, freq: midiToFreq(place.midi2), tryNo: 1, phase: 1, keyEnd: 0 };
   lastTake = null;
   scopeMode = 'idle';
   holdBar(false);
@@ -952,15 +971,33 @@ function intervalRound() {
   const from = SOLFEGE[pair.from];
   // With one interval picked you know which it is; with several, the prompt says.
   const which = ivSelected().length > 1 ? ` · ${IV[pair.iv].name.toLowerCase()}` : '';
-  if (settings.ivQuiz) {
-    setState(S.ASKING);
-    setCue('ask', `${from} ${pair.dir === 'up' ? '↑' : '↓'} ?`, `${keyLabel(round.key)}${which}`);
-    say(`${from} ${pair.dir === 'up' ? 'up' : 'down'} to…?`, `${where} Tap the syllable. Then you'll hear ${from} and sing it.`);
-  } else {
-    setCue('ask', pair.label, `${keyLabel(round.key)}${which}`);
-    say(pair.label, `${where} You'll hear ${from}, then sing ${SOLFEGE[pair.to]}.`);
-    after((end - engine.now()) * 1000 + 350, () => playReference(false));
-  }
+  setCue('ask', ivAsk(), `${keyLabel(round.key)}${which}`);
+  say(`${from} ${pair.dir === 'up' ? 'up' : 'down'} to…?`, `${where} You'll hear ${from}. Sing it, then the note it goes ${pair.dir} to.`);
+  after((end - engine.now()) * 1000 + 350, () => playReference(false));
+}
+
+/** The panel's question for round 1: "fa ↑ ?". */
+const ivAsk = () => `${SOLFEGE[round.pair.from]} ${round.pair.dir === 'up' ? '↑' : '↓'} ?`;
+/** What to sing, as the mic opens: round 1 hides the second syllable, round 2 shows both. */
+const ivSingCue = () => (round.phase === 1 ? ivAsk() : `${SOLFEGE[round.pair.from]} · ${SOLFEGE[round.pair.to]}`);
+
+/** Round 2: the pair with its syllables, then you sing both on them. */
+function ivRound2() {
+  if (!round || round.kind !== 'interval') return begin();
+  round.phase = 2;
+  round.tryNo = 2;
+  lastTake = null;
+  playReference(false);
+}
+
+/** The pair from `at`, the panel naming each note as it sounds. Returns when it ends (context time). */
+function ivPlayPair(at, timbre) {
+  const p = round.pair;
+  engine.playNote(round.ref, { at, dur: 0.9, vel: 0.85, timbre });
+  const end = engine.playNote(round.midi, { at: at + 1, dur: NOTE_DUR, vel: 0.85, timbre });
+  after((at - engine.now()) * 1000, () => setCue('wait', SOLFEGE[p.from], 'listen'));
+  after((at + 1 - engine.now()) * 1000, () => setCue('wait', SOLFEGE[p.to], 'listen'));
+  return end;
 }
 
 /** Set the key: a I–IV–V–I cadence when it's new, else just the tonic chord. Returns when it ends (context time). */
@@ -991,71 +1028,70 @@ function playPair(vel = 0.85) {
   return end;
 }
 
-/** You picked syllable `i` (0 = do) for the second note. */
-function answerSyllable(i) {
-  if (state !== S.ASKING || !round || round.kind !== 'interval') return;
-  const p = round.pair;
-  const right = i === p.to;
-  round.picked = i;
-  setState(S.PLAYING); // the mic stays shut until the first note has played
-  lampSet(right ? 'good' : 'bad', p.label);
-  $('lampSub').textContent = right ? walk(p) : `not ${SOLFEGE[i]}`;
-  if (right) sound('good');
-  say(right ? `Yes: ${SOLFEGE[p.to]}` : `No: ${SOLFEGE[p.to]}`, `${walk(p)}.${right ? '' : ` You picked ${SOLFEGE[i]}.`}`, right ? 'good' : 'bad');
-  // Let the key finish, and give a wrong answer time to sink in.
-  after(Math.max(right ? 1200 : 3500, (round.keyEnd - engine.now()) * 1000 + 300), () => playReference(false));
-}
-
+/**
+ * Both rounds: you sang a two-note phrase. Each note is lined up with its
+ * target (a missing or extra note doesn't shift the other). Round 1's second
+ * note is the recall: on the right syllable (within ±50¢) it counts toward
+ * memorizing the pair; elsewhere, the syllable it landed nearest is logged.
+ * Clean means both notes inside your in-tune window.
+ */
 function judgeInterval(ev) {
-  const res = evaluateAttempt(ev.frames, ev.t0, round.freq, settings);
-  if (!res.valid) return unreadable();
   const p = round.pair;
-  const d = describe(res, round.midi);
-  const tone = landTone(res);
+  const sung = segmentNotes(ev.frames);
+  if (!sung.length) return unreadable();
+  const r = matchPattern([round.ref, round.midi], sung, { anyOctave: settings.anyOctave });
+  const [a, b] = r.notes;
+  const [from, to] = [SOLFEGE[p.from], SOLFEGE[p.to]];
+  const inTune = (x) => x.sung !== null && Math.abs(x.cents) <= settings.tol;
+  const clean = inTune(a) && inTune(b) && !r.extra;
+  const recallOk = b.ok;
+  const sangDeg = b.sung === null ? -1 : nearestSyllable(b.sung, round.key.tonic);
+  const first = round.phase === 1;
+
   const before = ivProgress();
-  const { ok, nowMemorized } = recordRep(ivStats, p, round.picked, res.ok);
+  // Round 1 is the recall; round 2 (with the answer shown) only counts as singing.
+  const { nowMemorized } = recordRep(ivStats, p, first ? (recallOk ? p.to : sangDeg) : null, clean);
   store.saveIntervals(ivStats);
   const after_ = ivProgress();
-  round.allMemorized = before.known < before.total && after_.known === after_.total;
-  ivSession.n++;
-  if (ok) ivSession.ok++;
-  ivSession.streak = ok ? ivSession.streak + 1 : 0;
+  round.allMemorized = round.allMemorized || (before.known < before.total && after_.known === after_.total);
+  if (first) {
+    ivSession.n++;
+    if (recallOk) ivSession.ok++;
+    ivSession.streak = recallOk ? ivSession.streak + 1 : 0;
+  }
 
+  const cents = (c) => `${c < 0 ? '−' : '+'}${Math.abs(Math.round(c))}¢`;
+  const noteText = (x, syl) => (x.sung === null ? `${syl} missing` : x.ok ? `${syl} ${cents(x.cents)}` : `${syl}: sang ${SOLFEGE[nearestSyllable(x.sung, round.key.tonic)]}`);
+  const tone = clean ? 'good' : recallOk && a.ok ? 'warn' : 'bad';
   const tail = nowMemorized ? ` ${p.label} memorized: ${MEMORIZED} in a row. ${after_.known} of ${after_.total} pairs.` : '';
-  setState(S.DONE);
-  lampSet(tone, landWord(res));
-  $('lampSub').textContent = `${SOLFEGE[p.to]} · ${noteName(round.midi)}`;
-  verdictSound(res, nowMemorized);
-  say(d.title, `${d.detail} ${SOLFEGE[p.to]} was ${noteName(round.midi)}, in ${keyLabel(round.key)}.${tail}`, tone === 'warn' ? 'ok' : tone);
-  renderScore();
-  const back = autoPlayBack(res.ok);
-  after(back ? back + 500 : res.ok ? 1000 : 1800, ivReveal);
-}
+  let title;
+  let detail;
+  if (first && !recallOk) {
+    title = `It was ${to}`;
+    detail = `${b.sung === null ? `No second note heard.` : `You went to ${SOLFEGE[sangDeg]}.`} ${p.label}: ${walk(p)}.`;
+  } else if (clean) {
+    title = first ? `Yes: ${p.label}` : `Clean: ${p.label}`;
+    detail = `Both in tune (${cents(a.cents)}, ${cents(b.cents)}).${tail}`;
+  } else {
+    title = `${p.label}, but off`;
+    const off = [a, b].map((x, i) => (x.sung === null ? `${i ? to : from} was missing` : !inTune(x) ? `${i ? to : from} ${cents(x.cents)}` : '')).filter(Boolean);
+    detail = `${off.join(', ')}. In tune is within ±${settings.tol}¢.${tail}`;
+  }
 
-/** After you sing: the pair again, then a pass for you to sing both syllables on the notes. */
-function ivReveal() {
-  const p = round.pair;
-  const from = SOLFEGE[p.from];
-  const to = SOLFEGE[p.to];
-  const end = playPair();
-  lampSet('', p.label);
-  $('lampSub').textContent = walk(p);
-  say(p.label, `${walk(p)}.`);
-  const t = (end - engine.now()) * 1000;
-  if (!settings.ivEcho) return after(t + 700, ivNext);
-  after(t + 300, () => {
-    const timbre = settings.timbre;
-    const n1 = engine.now() + 0.9;
-    const n2 = n1 + 1.4;
-    engine.playNote(round.ref, { at: n1, dur: 1.3, vel: 0.5, timbre });
-    const end2 = engine.playNote(round.midi, { at: n2, dur: 1.5, vel: 0.5, timbre });
-    quietUntil(end2);
-    say('Now sing it', `“${from}” on the first note, “${to}” on the second.`, 'go');
-    setCue('wait', `${from} ${to}`, 'sing along');
-    after((n1 - engine.now()) * 1000, () => setCue('go', from, 'sing'));
-    after((n2 - engine.now()) * 1000, () => setCue('go', to, 'sing'));
-    after((end2 - engine.now()) * 1000 + 400, ivNext);
-  });
+  setState(S.DONE);
+  lampSet(tone, p.label); // the answer, revealed
+  $('lampSub').textContent = `${noteText(a, from)} · ${noteText(b, to)}`;
+  if (clean) sound(nowMemorized ? 'great' : 'good');
+  else {
+    const worst = [a, b].filter((x) => x.sung !== null).sort((x, y) => Math.abs(y.cents) - Math.abs(x.cents))[0];
+    sound(worst ? 'off' : 'again', { dir: worst && worst.cents < 0 ? -1 : 1 });
+  }
+  say(title, detail, tone === 'warn' ? 'ok' : tone);
+  renderScore();
+  // Your take and then the pair (per the playback setting), then round 2 or the next pair.
+  const back = autoPlayBack(clean);
+  const next = first && settings.ivEcho ? ivRound2 : ivNext;
+  after(back ? back + 500 : clean ? 1300 : 2600, next);
 }
 
 function ivNext() {
@@ -1093,19 +1129,6 @@ function ivSuggestion(sel) {
   return `move on: pick ${lower(first)}.`;
 }
 
-/** The syllable buttons under the panel; live only while a pair is waiting for its second syllable. */
-function renderIvAnswers() {
-  const el = $('ivAnswers');
-  el.hidden = !settings.ivQuiz;
-  if (!settings.ivQuiz) return;
-  const r = round && round.kind === 'interval' ? round : null;
-  const asking = r && state === S.ASKING;
-  el.innerHTML = SOLFEGE.map((syl, i) => {
-    const mark = r && r.picked !== null ? (i === r.pair.to ? 'right' : i === r.picked ? 'wrong' : '') : '';
-    return `<button type="button" class="iv-ans" data-syl="${i}" data-mark="${mark}"${asking ? '' : ' disabled'}><b>${syl}</b><kbd>${i + 1}</kbd></button>`;
-  }).join('');
-}
-
 function setIvSet(ids) {
   settings.ivSet = INTERVALS.map((i) => i.id).filter((id) => ids.includes(id));
   store.saveSettings(settings);
@@ -1122,12 +1145,6 @@ function initIntervals() {
   $('ivPick').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-iv]');
     if (b) setIvSet([b.dataset.iv]); // one interval at a time; the mix buttons combine them
-  });
-  $('ivAnswers').addEventListener('click', (e) => {
-    const b = e.target.closest('button.iv-ans');
-    if (!b || b.disabled) return;
-    if (e.detail > 0) b.blur();
-    answerSyllable(Number(b.dataset.syl));
   });
   onClick('btnResetIntervals', () => {
     if (!Object.keys(ivStats).length || !confirm('Forget which solfège pairs you have memorized?')) return;
@@ -1159,11 +1176,11 @@ function renderIntervals() {
       const known = ps.filter((p) => memorized(ivStats[p.key])).length;
       return `<div class="iv-group"><b>${IV[id].name}</b><span>${known} of ${ps.length} memorized</span></div><div class="iv-pairgrid">${ps.map(chip).join('')}</div>`;
     })
-    .join('') + (settings.ivQuiz ? '' : '<p class="focus-sum">Memorizing is only tracked when you pick the syllable before you sing.</p>');
+    .join('');
 
   const rows = pairTable(ivStats);
   if (!rows.length) {
-    $('ivLog').innerHTML = `<p class="empty">Nothing yet. A pair is memorized after ${MEMORIZED} right picks in a row; the ones you miss rise to the top, with the syllable you picked instead.</p>`;
+    $('ivLog').innerHTML = `<p class="empty">Nothing yet. A pair is memorized after ${MEMORIZED} right recalls in a row (round 1: your second note on the right syllable); the ones you miss rise to the top, with the syllable you went to instead.</p>`;
     return;
   }
   const bar = (ok, n) => {
@@ -1174,7 +1191,7 @@ function renderIntervals() {
   };
   const row = (r) =>
     `<tr><td class="name">${r.key.replace(/([↑↓])/, ' $1 ')} <small>${IV[r.iv].name}</small></td><td>${r.memorized ? '<span class="tag easy">memorized</span>' : `<span class="tag new">${r.streak || 0} of ${MEMORIZED}</span>`}</td><td>${bar(r.recallOk, r.recalled)}</td><td>${bar(r.singOk, r.sung)}</td><td>${r.confused || '–'}</td></tr>`;
-  $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Pair</th><th></th><th>Picked right</th><th>Sung clean</th><th>Picked instead</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
+  $('ivLog').innerHTML = `<div class="table-wrap"><table><thead><tr><th>Pair</th><th></th><th>Recalled</th><th>Sung clean</th><th>Went to instead</th></tr></thead><tbody>${rows.map(row).join('')}</tbody></table></div>`;
 }
 
 // ---------------------------------------------------------------- zigzag
@@ -1496,7 +1513,6 @@ function renderControls() {
   const key = $('keyBadge');
   key.hidden = !(round && round.key);
   if (round && round.key) key.textContent = keyLabel(round.key);
-  if (mode === 'intervals') renderIvAnswers();
 }
 
 /** Test mode's middle panel: the blind-try cover, which also carries the WAIT / SING cue. */
@@ -1703,7 +1719,6 @@ const FIELDS = [
   ['setPocketMin', 'pocketMinutes'],
   ['ivDir', 'ivDir'],
   ['ivKey', 'ivKey'],
-  ['ivQuiz', 'ivQuiz'],
   ['ivEcho', 'ivEcho'],
   ['zzLen', 'zzLen'],
   ['zzLeap', 'zzLeap'],
@@ -1761,7 +1776,6 @@ function initSettings() {
       if (key === 'ivKey') keyNow.iv = null; // a new key setting starts a new key
       if (key === 'zzKey') keyNow.zz = null;
       if (key === 'zzTempo') zzRun = 0; // a tempo you set starts a fresh count
-      if (key === 'ivQuiz') renderIvAnswers();
       if (key === 'timbre' && engine.running) engine.useTimbre(settings.timbre);
       if (key === 'speakerFix' && engine.running) {
         stop(); // the audio route is chosen when audio starts
@@ -1883,7 +1897,6 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('pocket').hidden) return void ($('pocket').hidden = true);
   if (!$('pocket').hidden) return e.preventDefault(); // locked: no shortcuts
   if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('select, input, button, a')) return;
-  if (state === S.ASKING && /^[1-7]$/.test(e.key)) answerSyllable(Number(e.key) - 1);
   else if (e.code === 'Space') {
     e.preventDefault();
     mainAction();

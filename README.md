@@ -15,13 +15,12 @@ Memorize which solfège pairs make each interval, by syllable, not by name. Inte
 **Pick one interval** in the card, e.g. Major 3rd. Every rep is one of its pairs from the major scale (do ↑ mi, fa ↑ la, sol ↑ ti) until you have them all memorized:
 
 1. **Hear the key.** An I–IV–V–I cadence when the key is new, just the tonic chord after that. The key is random and changes every 5 reps or every rep, or you can fix it.
-2. **Pick the syllable.** The panel shows **fa ↑ ?**. Tap the syllable (or press 1–7 for do–ti). A wrong pick shows the right one and the scale walk between them, e.g. *fa · sol · la — all whole steps*. You can switch this step off.
-3. **Sing it.** You hear the first note, then sing the second. It's judged like a practice landing: one short, clean note.
-4. **Sing both syllables.** The pair plays again, then once more while the panel shows "fa" on the first note and "la" on the second, for you to sing along. Can be switched off.
+2. **Round 1: sing both notes, from memory.** The panel shows **fa ↑ ?** and you hear fa. Sing fa, then the note it goes up to, as two clear notes, and stop. Your second note is the answer: on the right syllable (within ±50¢) it counts toward memorizing the pair; anywhere else, the syllable you went to is logged. The panel then reveals the pair, with each note's tuning.
+3. **Round 2: sing both on their syllables.** The pair plays while the panel names each note, then you sing both on them ("fa", "la"), judged the same way. Can be switched off.
 
-A pair is **memorized** after 3 right picks in a row; a wrong pick resets it. Pairs not yet memorized come up most, the ones you miss more often still. Once every pair of the interval is memorized, the app suggests the next one. When both intervals of a family are memorized, tap **Mix** (2nds, 3rds, 4ths · 5ths, 6ths, 7ths, All) to drill them together and tell them apart. Direction can be up, down, or both.
+No tapping: everything is sung. A pair is **memorized** after 3 right recalls in a row (round 1); a wrong one resets it. Pairs not yet memorized come up most, the ones you miss more often still. Once every pair of the interval is memorized, the app suggests the next one. When both intervals of a family are memorized, tap **Mix** (2nds, 3rds, 4ths · 5ths, 6ths, 7ths, All) to drill them together and tell them apart. Direction can be up, down, or both.
 
-The log lists every pair, unmemorized first: how often you picked it right, how often you sang it clean, and which syllable you picked instead.
+The log lists every pair, unmemorized first: how often you recalled it, how often you sang it clean (both notes in tune), and which syllable you went to instead.
 
 The rule is spelled out under **The rule**. The major scale's only half steps are mi–fa and ti–do. Count the syllables to get the interval's number, and each half step between the two notes makes it a semitone smaller.
 

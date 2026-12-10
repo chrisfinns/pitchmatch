@@ -19,8 +19,7 @@ export const DEFAULTS = {
   ivSet: ['m3'], // solfège mode: the interval(s) whose pairs are drilled (ids in intervals.js)
   ivDir: 'up', // up | down | both
   ivKey: 'every5', // every5 | every1 (a new random key that often) | '0'–'11' (a fixed key, C = 0)
-  ivQuiz: true, // pick the second syllable before singing it
-  ivEcho: true, // then play the two notes again, for you to sing the syllables on them
+  ivEcho: true, // round 2: play the pair with its syllables, then you sing both on them
   zzLen: 4, // zigzag: notes per pattern
   zzLeap: 2, // largest move in scale steps: 1 = 2nds, 2 = 3rds, 3 = 4ths, 4 = 5ths
   zzTurns: 'every', // change direction at every note, or 'mixed' (every 1–3 notes)

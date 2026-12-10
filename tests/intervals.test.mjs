@@ -96,3 +96,26 @@ test('intervals: three right picks in a row memorize a pair; a wrong pick starts
   assert.deepEqual(rows.map((r) => r.key), ['mi↑sol', 're↑fa']); // not memorized first
   assert.equal(rows[0].confused, 'la');
 });
+
+test('nearestSyllable snaps a sung pitch to the nearest scale degree in the key', async () => {
+  const { nearestSyllable } = await import('../js/intervals.js');
+  // C major (tonic 0): C4 = 60 is do, E4 = 64 mi, B3 = 59 ti
+  assert.equal(nearestSyllable(60, 0), 0);
+  assert.equal(nearestSyllable(64.3, 0), 2);
+  assert.equal(nearestSyllable(59, 0), 6);
+  assert.equal(nearestSyllable(65.4, 0), 3); // F, slightly sharp: fa
+  // D major (tonic 2): F#4 = 66 is mi, C#5 = 73 ti
+  assert.equal(nearestSyllable(66, 2), 2);
+  assert.equal(nearestSyllable(73, 2), 6);
+  assert.equal(nearestSyllable(49, 2), 6); // C#3: ti, octaves away from any reference
+});
+
+test('recordRep counts a missing second note as a wrong recall', () => {
+  const stats = {};
+  const [p] = intervalPairs(['m3'], 'up');
+  recordRep(stats, p, p.to, true);
+  assert.equal(stats[p.key].streak, 1);
+  assert.deepEqual(recordRep(stats, p, -1, false), { ok: false, nowMemorized: false });
+  assert.equal(stats[p.key].streak, 0);
+  assert.equal(stats[p.key].wrong.nothing, 1);
+});
