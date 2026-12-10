@@ -68,8 +68,8 @@ export function evaluateAttempt(frames, t0, targetFreq, opts) {
   const octave = anyOctave ? 0 : Math.round(cents / 1200);
   let verdict;
   if (octave !== 0 && Math.abs(cents - 1200 * octave) <= Math.max(tol, 50)) verdict = 'octave';
-  else if (cents < -tol) verdict = 'flat';
-  else if (cents > tol) verdict = 'sharp';
+  else if (Math.round(cents) < -tol) verdict = 'flat'; // rounded, as displayed: "25¢" is inside ±25¢
+  else if (Math.round(cents) > tol) verdict = 'sharp';
   else if (scoop && !scoop.minor && strictOnset) verdict = 'scoop';
   else if (spread > tol + 10) verdict = 'unsteady';
   else verdict = 'hit';

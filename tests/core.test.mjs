@@ -329,3 +329,10 @@ test('voicing: envelope and level', () => {
   assert.equal(V.envDbAt(1000, 0), V.SUSTAIN_DB);
   assert.ok(Math.abs(20 * Math.log10(V.levelGain(V.voicingFor(60))) - (-6.8 + 40 * Math.log10(80 / 127))) < 0.01);
 });
+
+test('the in-tune edge is judged on the rounded number shown: +25.4¢ is in a ±25¢ window', () => {
+  const r = judge(() => 25.4);
+  assert.equal(Math.round(r.cents), 25);
+  assert.equal(r.verdict, 'hit');
+  assert.equal(judge(() => 25.6).verdict, 'sharp'); // shows as 26¢
+});

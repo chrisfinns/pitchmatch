@@ -171,7 +171,7 @@ export function matchPattern(targets, sung, { anyOctave = false } = {}) {
     const s = step[i][j];
     if (s === 'match') {
       const c = diff(sung[j - 1].midi, targets[i - 1]);
-      notes[i - 1] = { target: targets[i - 1], sung: sung[j - 1].midi, cents: c, ok: Math.abs(c) <= 50 };
+      notes[i - 1] = { target: targets[i - 1], sung: sung[j - 1].midi, cents: c, ok: Math.abs(Math.round(c)) <= 50 };
       i--;
       j--;
     } else if (s === 'miss') {

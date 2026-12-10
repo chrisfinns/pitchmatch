@@ -1052,7 +1052,7 @@ function judgeInterval(ev) {
   const r = matchPattern([round.ref, round.midi], sung, { anyOctave: settings.anyOctave });
   const [a, b] = r.notes;
   const [from, to] = [SOLFEGE[p.from], SOLFEGE[p.to]];
-  const inTune = (x) => x.sung !== null && Math.abs(x.cents) <= settings.tol;
+  const inTune = (x) => x.sung !== null && Math.abs(Math.round(x.cents)) <= settings.tol; // judged on the number you see
   const clean = inTune(a) && inTune(b) && !r.extra;
   const recallOk = b.ok;
   const sangDeg = b.sung === null ? -1 : nearestSyllable(b.sung, round.key.tonic);
