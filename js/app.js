@@ -500,6 +500,10 @@ function mainAction() {
 function skip() {
   if (state === S.IDLE || !engine.running) return;
   engine.stopAll();
+  if (round && round.kind === 'zigzag' && zzStats.current) {
+    zzStats.current = null; // Skip leaves the pattern for a new one
+    store.saveZigzag(zzStats);
+  }
   if (round && round.kind === 'calibrate' && !practice) {
     return startPractice(Math.round((settings.low + settings.high) / 2), 'Starting from the middle of your range.');
   }
@@ -1204,11 +1208,28 @@ function renderIntervals() {
 
 /** One rep: (a cadence when the key changes), the pattern at tempo, then you sing it back. */
 function zigzagRound() {
-  const k = nextKey('zz');
-  const pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
+  // Master mode: the pattern you were working on, at the speed you reached, comes back
+  // after a Stop, a reload or another tab, until it's mastered or you Skip it.
+  const cur = settings.zzMaster && zzStats.current;
+  let k;
+  let pattern;
+  if (cur) {
+    const fresh = !keyNow.zz || keyNow.zz.tonic !== cur.tonic;
+    keyNow.zz = { tonic: cur.tonic, left: 0 };
+    k = { tonic: cur.tonic, fresh };
+    pattern = { degs: cur.degs, midis: cur.midis, turns: 0 };
+  } else {
+    k = nextKey('zz');
+    pattern = genPattern({ len: settings.zzLen, leap: settings.zzLeap, turns: settings.zzTurns, tonic: k.tonic, low: settings.low, high: settings.high });
+  }
   round = { kind: 'zigzag', pattern, key: { tonic: k.tonic, scale: 'major' }, midi: pattern.midis[0], freq: midiToFreq(pattern.midis[0]), bpm: settings.zzTempo, tryNo: 1, plays: 0, attempt: 1, solved: false };
   // Master mode: this pattern stays, climbing from the start tempo, until it's clean and at speed at the goal.
-  if (settings.zzMaster) round.master = { tempo: Math.min(settings.zzTempo, settings.zzGoal), start: Math.min(settings.zzTempo, settings.zzGoal), goal: settings.zzGoal, step: 1 + settings.zzStep / 100, fails: 0 };
+  if (settings.zzMaster) {
+    const start = Math.min(settings.zzTempo, settings.zzGoal);
+    round.master = { tempo: start, start, goal: settings.zzGoal, step: 1 + settings.zzStep / 100, fails: 0 };
+    // Resuming: keep the speed you reached (under today's goal and step settings).
+    if (cur) Object.assign(round.master, { tempo: Math.min(cur.tempo, settings.zzGoal), start: Math.min(cur.start, settings.zzGoal) });
+  }
   if (round.master) round.bpm = round.master.tempo;
   lastTake = null;
   scopeMode = 'idle';
@@ -1218,7 +1239,7 @@ function zigzagRound() {
   if (!k.fresh) return playReference(false);
   setState(S.PLAYING);
   const end = playKey(true);
-  say(`Key of ${keyLabel(round.key)}`, 'Hear the key. The pattern comes next.');
+  say(`Key of ${keyLabel(round.key)}`, cur ? `Back to your pattern, at ♩ ${round.bpm}.` : 'Hear the key. The pattern comes next.');
   setCue('wait', 'Wait', 'hear the key');
   after((end - engine.now()) * 1000 + 450, () => playReference(false));
 }
@@ -1253,7 +1274,7 @@ function judgeZigzag(ev) {
     nextBpm = nm.tempo;
     round.master = nm;
     if (passed && !mastered) tempoNote = nextBpm >= m.goal ? ` Next: ♩ ${nextBpm}, the goal.` : ` Next: ♩ ${nextBpm} (+${settings.zzStep}%).`;
-    else if (!passed && nextBpm < round.bpm) tempoNote = ` Back a step: ♩ ${nextBpm}.`;
+    else if (!passed) tempoNote = ` Again at ♩ ${round.bpm}: you keep this speed.`;
   } else if (settings.zzAdapt && first) {
     // Tempo: only a pattern's first try moves the staircase, and a clean one only
     // if it was heard once (a replay makes it easier). Retries never move it.
@@ -1270,6 +1291,8 @@ function judgeZigzag(ev) {
   const best = passed && (m || (first && round.plays === 1)) && round.bpm > (zzStats.best || 0);
   if (best) zzStats.best = round.bpm;
   if (mastered) zzStats.mastered = (zzStats.mastered || 0) + 1;
+  // Remember the pattern and the speed you reached, so a Stop doesn't send you back to the start.
+  if (m) zzStats.current = mastered ? null : { degs: p.degs, midis: p.midis, tonic: round.key.tonic, tempo: round.master.tempo, start: round.master.start };
   zzStats.log.push({ ts: Date.now(), bpm: round.bpm, sang: sangAt, tonic: round.key.tonic, degs: p.degs, ok: r.notes.map((x) => x.ok), extra: r.extra, attempt: round.attempt, mastered });
   store.saveZigzag(zzStats);
   // Session score: in master mode, patterns mastered; otherwise patterns clean on their first try.
@@ -1849,6 +1872,10 @@ function initSettings() {
       if (key === 'ivKey') keyNow.iv = null; // a new key setting starts a new key
       if (key === 'zzKey') keyNow.zz = null;
       if (key === 'zzTempo') zzRun = 0; // a tempo you set starts a fresh count
+      if (['zzLen', 'zzLeap', 'zzTurns', 'zzKey', 'zzMaster'].includes(key) && zzStats.current) {
+        zzStats.current = null; // a pattern of the old shape: start a new one
+        store.saveZigzag(zzStats);
+      }
       if (key === 'timbre' && engine.running) engine.useTimbre(settings.timbre);
       if (key === 'speakerFix' && engine.running) {
         stop(); // the audio route is chosen when audio starts

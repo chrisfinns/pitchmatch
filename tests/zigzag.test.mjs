@@ -203,16 +203,16 @@ test('ladder climbs a set percentage a step from start to goal', () => {
   assert.deepEqual(ladder(300, 240), [240]); // a start above the goal is just the goal
 });
 
-test('masteryNext: passes climb, the goal masters, two fails step down but not below the start', () => {
+test('masteryNext: passes climb, misses never move you back, the goal masters', () => {
   let m = { tempo: 90, start: 90, goal: 240, step: 1.2, fails: 0 };
   m = masteryNext(m, true);
   assert.equal(m.tempo, 108);
-  m = masteryNext(m, false);
-  assert.deepEqual([m.tempo, m.fails], [108, 1]);
-  m = masteryNext(m, false);
-  assert.deepEqual([m.tempo, m.fails], [90, 0]);
-  m = masteryNext(masteryNext(m, false), false);
-  assert.equal(m.tempo, 90); // floor
+  for (let i = 1; i <= 6; i++) {
+    m = masteryNext(m, false);
+    assert.deepEqual([m.tempo, m.fails], [108, i]); // you stay at the speed you reached
+  }
+  m = masteryNext(m, true);
+  assert.deepEqual([m.tempo, m.fails], [130, 0]);
   m = { tempo: 224, start: 90, goal: 240, step: 1.2, fails: 0 };
   m = masteryNext(m, true);
   assert.equal(m.tempo, 240);

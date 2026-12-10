@@ -211,7 +211,8 @@ export function ladder(start, goal, step = MASTER_STEP) {
 /**
  * After a try at the current step. m: { tempo, start, goal, step, fails }. passed =
  * clean and sung fast enough. A pass moves up a step (or masters the pattern
- * at the goal); two fails in a row at one step move down one, never below the start.
+ * at the goal). A miss never moves you back: you stay at the speed you
+ * reached and try again (fails counts the misses there).
  */
 export function masteryNext(m, passed) {
   const steps = ladder(m.start, m.goal, m.step);
@@ -220,7 +221,6 @@ export function masteryNext(m, passed) {
     if (i >= steps.length - 1) return { ...m, fails: 0, mastered: true };
     return { ...m, tempo: steps[i + 1], fails: 0, mastered: false };
   }
-  if (m.fails + 1 >= 2) return { ...m, tempo: steps[Math.max(0, i - 1)], fails: 0, mastered: false };
   return { ...m, fails: m.fails + 1, mastered: false };
 }
 
