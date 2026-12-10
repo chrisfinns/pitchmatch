@@ -1053,7 +1053,8 @@ function judgeInterval(ev) {
   const [a, b] = r.notes;
   const [from, to] = [SOLFEGE[p.from], SOLFEGE[p.to]];
   const inTune = (x) => x.sung !== null && Math.abs(Math.round(x.cents)) <= settings.tol; // judged on the number you see
-  const clean = inTune(a) && inTune(b) && !r.extra;
+  const clean = inTune(a) && inTune(b); // the two notes decide it; a stray fragment (slide, voice break) doesn't
+  const strays = r.extra ? ` (${r.extra} extra sound${r.extra > 1 ? 's' : ''} between them ignored)` : '';
   const recallOk = b.ok;
   const sangDeg = b.sung === null ? -1 : nearestSyllable(b.sung, round.key.tonic);
   const first = round.phase === 1;
@@ -1081,7 +1082,7 @@ function judgeInterval(ev) {
     detail = `${b.sung === null ? `No second note heard.` : `You went to ${SOLFEGE[sangDeg]}.`} ${p.label}: ${walk(p)}.`;
   } else if (clean) {
     title = first ? `Yes: ${p.label}` : `Clean: ${p.label}`;
-    detail = `Both in tune (${cents(a.cents)}, ${cents(b.cents)}).${tail}`;
+    detail = `Both in tune (${cents(a.cents)}, ${cents(b.cents)})${strays}.${tail}`;
   } else {
     title = `${p.label}, but off`;
     const off = [a, b].map((x, i) => (x.sung === null ? `${i ? to : from} was missing` : !inTune(x) ? `${i ? to : from} ${cents(x.cents)}` : '')).filter(Boolean);
